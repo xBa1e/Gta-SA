@@ -29,6 +29,59 @@ const testPage = source.replace('</script>', `
         syncCar(c);
       });
     },
+    motion(fps) {
+      Object.assign(player,{x:30,z:0,h:0,vx:0,vz:0});
+      camYaw=Math.PI;
+      resetPose();
+      const states=[];
+      let prev, maxHip=0, maxBend=0, minKnee=Infinity;
+      for (let frame=0;frame<fps*5;frame++) {
+        if (frame===0) keys.add('KeyW');
+        if (frame===fps) keys.add('ShiftLeft');
+        if (frame===2*fps) keys.delete('ShiftLeft');
+        if (frame===3*fps) keys.delete('KeyW');
+        update(1/fps);
+        const sample=[rig.hips.position.y,...rig.sides.map(s=>s.shin.rotation.x)];
+        if (prev) {
+          maxHip=Math.max(maxHip,Math.abs(prev[0]-sample[0])*fps);
+          for (let i=1;i<=2;i++) {
+            minKnee=Math.min(minKnee,sample[i]);
+            maxBend=Math.max(maxBend,Math.abs(prev[i]-sample[i])*fps);
+          }
+        }
+        if ((frame+1)%fps===0) states.push([rig.weight,rig.run,player.z]);
+        prev=sample;
+      }
+      // A fast reversal must settle into a stable heading.
+      keys.add('KeyS');
+      for (let i=0;i<fps;i++) update(1/fps);
+      keys.clear();
+      const reversed=Math.cos(player.h);
+      // Pushing against a wall should settle back to idle, even with input held.
+      const wall=colliders[0];
+      Object.assign(player,{x:(wall.minX+wall.maxX)/2,z:wall.minZ-.55,vx:0,vz:0});
+      for (let i=0;i<120;i++) updateWalk(1/60,0,-1);
+      const blocked=rig.weight;
+      Object.assign(player,{x:30,z:0,h:0,vx:0,vz:0});
+      camPos.set(0,0,0);
+      resetPose();
+      updateCamera(0);
+      return {states,maxHip,maxBend,minKnee,reversed,blocked};
+    },
+    stableView() {
+      const gl=renderer.getContext();
+      const samples=[];
+      renderer.shadowMap.needsUpdate=true;
+      for(let i=0;i<4;i++) {
+        updateLight(0);
+        renderer.render(scene,camera);
+        const row=new Uint8Array(gl.drawingBufferWidth*4);
+        gl.readPixels(0,Math.floor(gl.drawingBufferHeight*.6),gl.drawingBufferWidth,1,gl.RGBA,gl.UNSIGNED_BYTE,row);
+        samples.push(row);
+      }
+      const diffs=samples.slice(1).map(row=>row.reduce((s,v,i)=>s+Math.abs(v-samples[0][i]),0)/row.length);
+      return {diffs,calls:renderer.info.render.calls,triangles:renderer.info.render.triangles};
+    },
     advance(frames) {
       for (let i=0; i<frames && !paused; i++) update(1/60);
       drawMini();
@@ -107,6 +160,21 @@ async function desktop(browser, errors) {
   };
   await p.evaluate(()=>testGame.begin());
   assert(await p.evaluate(()=>testGame.checkRoutes()));
+  const view=await p.evaluate(()=>testGame.stableView());
+  console.log('Shadow refresh, stationary scanline drift and scene cost',view);
+  assert(view.diffs.every(d=>d<1));
+  assert(view.calls<140 && view.triangles<45000);
+  const distances=[];
+  for (const fps of [20,30,60,120]) {
+    const m=await p.evaluate(f=>testGame.motion(f),fps);
+    console.log('Gait at',fps,'Hz',JSON.stringify(m));
+    assert(m.states[0][0]>.95 && m.states[0][1]<.03);
+    assert(m.states[1][1]>.95 && m.states[2][1]<.03);
+    assert(m.states[4][0]<.001 && m.blocked<.001 && m.reversed<-.99);
+    assert(m.maxHip<1.6 && m.minKnee>.12 && m.maxBend<18);
+    distances.push(m.states[4][2]);
+  }
+  assert(Math.max(...distances)-Math.min(...distances)<.06);
   await p.keyboard.press('e');
   await p.keyboard.press('r');
   const initial=await step(0);
