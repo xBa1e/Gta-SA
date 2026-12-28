@@ -6,6 +6,7 @@ export class PhysicsWorld {
   public rapier!: typeof RAPIER;
   public world!: RAPIER.World;
   public gravityY = -14.5;
+  public terrainCollider?: RAPIER.Collider;
 
   public async init(): Promise<void> {
     await RAPIER.init();

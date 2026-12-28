@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { BuildingInteriors } from './BuildingInteriors';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { BuildingFootprint, StuntRampInfo } from '../types';
 import {
@@ -39,6 +40,7 @@ export interface LeonidaBiomesContext {
   scene: THREE.Scene;
   renderer: THREE.WebGLRenderer;
   physics: PhysicsWorld;
+  interiors: BuildingInteriors;
   rand: () => number;
   neonMaterials: THREE.MeshStandardMaterial[];
   neonLights: THREE.PointLight[];
@@ -286,31 +288,26 @@ export class LeonidaBiomesBuilder {
     house.add(deck);
 
     // Porch railings along front & sides
-    const frontRail = new THREE.Mesh(new THREE.BoxGeometry(deckW * 0.66, 0.95, 0.14), timberMat);
-    frontRail.position.set(-2.2, deckH + 0.62, deckD / 2 - 0.15);
-    house.add(frontRail);
+    for (const sign of [-1,1]) {
+      const frontRail = new THREE.Mesh(new THREE.BoxGeometry(5.8, .95, .14), timberMat);
+      frontRail.position.set(sign*4.3, deckH+.62, deckD/2-.15);
+      house.add(frontRail);
+    }
     const leftRail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.95, deckD), timberMat);
     leftRail.position.set(-deckW / 2 + 0.15, deckH + 0.62, 0);
     house.add(leftRail);
 
-    // Diagonal external wooden staircase climbing up to the porch
-    const stairs = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.28, 5.4), timberMat);
-    stairs.position.set(4.6, deckH * 0.5, deckD / 2 + 1.8);
-    stairs.rotation.x = Math.atan2(deckH, 4.4);
-    stairs.castShadow = true;
-    house.add(stairs);
-
-    // Main weathered turquoise clapboard cabin volume
+    this.ctx.interiors.porch(house, deckW, deckD, deckH+.18, 7.5, timberMat);
     const cabinW = 11.4;
     const cabinH = 3.7;
     const cabinD = 7.4;
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(cabinW, cabinH, cabinD), turquoiseClapboard);
-    cabin.position.set(-0.6, deckH + cabinH / 2 + 0.18, -0.8);
-    cabin.castShadow = cabin.receiveShadow = true;
-    house.add(cabin);
+    this.ctx.interiors.add(house, {
+      name: 'Keys Stilt Safehouse', kind: 'cabin', width: cabinW, height: cabinH, depth: cabinD,
+      y: deckH+.18, z: -.8, facade: turquoiseClapboard,
+    });
 
     // Windows with shutters
-    for (const wx of [-4.2, -0.8, 2.6]) {
+    for (const wx of [-3.6, 3.6]) {
       const win = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.45, 0.18), warmWindowMat);
       win.position.set(wx, deckH + 2.05, cabinD / 2 - 0.76);
       house.add(win);
@@ -335,7 +332,6 @@ export class LeonidaBiomesBuilder {
     house.add(dish);
 
     scene.add(house);
-    physics.createStaticBox(sx, baseY + deckH + 2.0, sz, 7.2, 3.6, 5.2, -0.25);
 
     footprints.push({
       x: sx,
@@ -456,21 +452,16 @@ export class LeonidaBiomesBuilder {
     deck.castShadow = deck.receiveShadow = true;
     tower.add(deck);
 
-    for (const rz of [-2.25, 2.25]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(5.1, 0.9, 0.14), yellowWood);
-      rail.position.set(0, 3.5, rz);
-      tower.add(rail);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(5.1, .9, .14), yellowWood);
+    rail.position.set(0, 3.5, -2.25);
+    tower.add(rail);
+
+    // Keep the panorama on the sides so the front is clear for the opening.
+    for (const side of [-1,1]) {
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(.06, .82, 2.55), glassMat);
+      glass.position.set(1.72*side, 4.5,-.35);
+      tower.add(glass);
     }
-
-    // Lifeguard watch booth with dark tinted panoramic glass & cantilevered yellow roof
-    const booth = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.2, 2.8), yellowWood);
-    booth.position.set(0, 4.15, -0.35);
-    booth.castShadow = true;
-    tower.add(booth);
-
-    const winBand = new THREE.Mesh(new THREE.BoxGeometry(3.28, 0.95, 2.88), glassMat);
-    winBand.position.set(0, 4.5, -0.35);
-    tower.add(winBand);
 
     const roof = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.28, 5.4), orangeTrim);
     roof.position.set(0, 5.45, -0.1);
@@ -484,12 +475,6 @@ export class LeonidaBiomesBuilder {
     crest.rotation.y = Math.PI / 6;
     tower.add(crest);
 
-    // Side access stairs
-    const stair = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.22, 4.2), yellowWood);
-    stair.position.set(-2.6, 1.45, 0.6);
-    stair.rotation.x = 0.68;
-    tower.add(stair);
-
     // Red rescue buoy hanging on railing
     const buoy = new THREE.Mesh(
       new THREE.CapsuleGeometry(0.14, 0.55, 6, 8),
@@ -499,14 +484,19 @@ export class LeonidaBiomesBuilder {
     tower.add(buoy);
 
     scene.add(tower);
-    physics.createStaticBox(lx, ly + 2.8, lz, 2.5, 2.8, 2.5);
 
     // Second iconic teal/coral lifeguard tower further north on Vice Beach
     const tower2 = tower.clone();
     const ly2 = getTerrainHeight(216, -68);
     tower2.position.set(216, ly2, -68);
     scene.add(tower2);
-    physics.createStaticBox(216, ly2 + 2.8, -68, 2.5, 2.8, 2.5);
+    for (const hut of [tower, tower2]) {
+      this.ctx.interiors.porch(hut, 5.2, 4.8, 3.08, 7, yellowWood);
+      this.ctx.interiors.add(hut, {
+        name: 'Lifeguard Tower', kind: 'lookout', width: 3.2, depth: 2.8, height: 2.19,
+        y: 3.08, z: -.35, facade: yellowWood,
+      });
+    }
 
     // Colorful Vice Beach umbrellas & white beach loungers batched into InstancedMeshes (only 3 draw calls!)
     const poleMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.6, roughness: 0.4 });
@@ -888,10 +878,9 @@ export class LeonidaBiomesBuilder {
 
     const shack = new THREE.Group();
     shack.position.set(-302, BOARDWALK_Y + 0.1, BOARDWALK_Z - 5.2);
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(8.2, 3.4, 5.4), timberMat);
-    cabin.position.y = 1.7;
-    cabin.castShadow = cabin.receiveShadow = true;
-    shack.add(cabin);
+    this.ctx.interiors.add(shack, {
+      name: 'Airboat Shack', kind: 'cabin', width: 8.2, depth: 5.4, height: 3.4, facade: timberMat,
+    });
 
     const tinRoof = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.18, 6.8), tinMat);
     tinRoof.position.set(0, 3.65, 0.2);
@@ -912,7 +901,6 @@ export class LeonidaBiomesBuilder {
     shackSign.position.set(0, 4.35, 2.8);
     shack.add(shackSign);
     scene.add(shack);
-    physics.createStaticBox(-302, BOARDWALK_Y + 1.8, BOARDWALK_Z - 5.2, 4.2, 1.8, 2.8);
 
     footprints.push({
       x: -302,
@@ -1089,14 +1077,13 @@ export class LeonidaBiomesBuilder {
     const mx = -142;
     const mz = 228;
     const motelGrp = new THREE.Group();
-    motelGrp.position.set(mx, 0.14, mz);
+    motelGrp.position.set(mx, getTerrainHeight(mx, mz)+.02, mz);
 
     const motelWall = new THREE.MeshStandardMaterial({ color: 0x8e867c, roughness: 0.86 });
     const motelRoof = new THREE.MeshStandardMaterial({ color: 0x3c434d, roughness: 0.72, metalness: 0.35 });
-    const motelBody = new THREE.Mesh(new THREE.BoxGeometry(28, 4.8, 12), motelWall);
-    motelBody.position.y = 2.4;
-    motelBody.castShadow = motelBody.receiveShadow = true;
-    motelGrp.add(motelBody);
+    this.ctx.interiors.add(motelGrp, {
+      name: 'Starlet Motel', kind: 'hotel', width: 28, height: 4.8, depth: 12, facade: motelWall,
+    });
 
     const overhang = new THREE.Mesh(new THREE.BoxGeometry(30, 0.36, 14.5), motelRoof);
     overhang.position.y = 4.95;
@@ -1156,7 +1143,6 @@ export class LeonidaBiomesBuilder {
     motelGrp.add(poolWater);
 
     scene.add(motelGrp);
-    physics.createStaticBox(mx, 2.6, mz, 14.2, 2.5, 6.2);
     addPalmTree(mx - 18, mz + 9, 0.14);
     addPalmTree(mx + 22, mz + 3, 0.14);
     addPalmTree(mx + 14, mz - 9, 0.14);

@@ -13,6 +13,9 @@ import {
   getTerrainHeight,
 } from '../world/TerrainHeight';
 
+import { PushArm, type DoorPush } from './PushArm';
+import type { BuildingInteriors } from '../world/BuildingInteriors';
+
 type NPCRoutine = 'stroll' | 'chat' | 'jog' | 'dance';
 
 interface LivingNPC {
@@ -38,6 +41,7 @@ interface LivingNPC {
 }
 
 interface ProtagonistRig {
+  arm: PushArm;
   key: 'jason' | 'lucia';
   label: string;
   group: THREE.Group;
@@ -53,7 +57,19 @@ function lerpAngle(a: number, b: number, t: number): number {
 export class CharacterManager {
   private protagonists: ProtagonistRig[] = [];
   private activeProtagIdx = 0;
-  private playerAnim: HumanAnimKey = 'idle';
+  private exhausted = false;
+  private previousPos = new THREE.Vector3();
+  private previousHeading = Math.PI;
+  public readonly renderPos = new THREE.Vector3();
+  private speed = 0;
+  private cadence = 0;
+  private runMix = 0;
+  private airMix = 0;
+  private airTime = 0;
+  private jumpPhase = .18;
+  private floorRay?: RAPIER.Ray;
+  private readonly ignoreUrbanTrimesh = (c: RAPIER.Collider) => c.handle !== this.physics.terrainCollider?.handle;
+  private push: DoorPush | null = null;
 
   public playerBody!: RAPIER.RigidBody;
   public playerCollider!: RAPIER.Collider;
@@ -85,7 +101,8 @@ export class CharacterManager {
   constructor(
     private scene: THREE.Scene,
     private assets: AssetLoader,
-    private physics: PhysicsWorld
+    private physics: PhysicsWorld,
+    private interiors: BuildingInteriors
   ) {}
 
   public get activeProtagonistName(): string {
@@ -104,6 +121,7 @@ export class CharacterManager {
     this.playerBody = ctrl.body;
     this.playerCollider = ctrl.collider;
     this.playerController = ctrl.controller;
+    this.teleportPlayer(this.playerPos, this.playerHeading);
 
     // 2. Spawn 16 diverse living Vice City citizens (distance-culled for 60 FPS!)
     const streetOutfits: CharacterOutfitStyle[] = [
@@ -193,8 +211,12 @@ export class CharacterManager {
     for (const [ak, clip] of cloned.clips.entries()) {
       actions.set(ak, cloned.mixer.clipAction(clip));
     }
-    actions.get('idle')?.play();
-    return { key, label, group: cloned.group, mixer: cloned.mixer, actions };
+    for (const name of ['idle', 'walk', 'run', 'jump'] as const) {
+      const action = actions.get(name)!;
+      action.paused = name !== 'idle';
+      action.setEffectiveWeight(name === 'idle' ? 1 : 0).play();
+    }
+    return { key, label, group: cloned.group, mixer: cloned.mixer, actions, arm: new PushArm(cloned.group) };
   }
 
   private spawnNPC(
@@ -322,7 +344,14 @@ export class CharacterManager {
     this.playerHeading = heading;
     this.playerVel.set(0, 0, 0);
     this.playerVy = 0;
-    this.playerBody.setNextKinematicTranslation({ x: pos.x, y: pos.y, z: pos.z });
+    this.previousPos.copy(pos);
+    this.previousHeading = heading;
+    this.renderPos.copy(pos);
+    this.speed = this.airTime = this.airMix = this.runMix = 0;
+    this.push = null;
+    this.playerGrounded = true;
+    this.playerBody.setTranslation(pos, true);
+    this.playerBody.setNextKinematicTranslation(pos);
     const cur = this.protagonists[this.activeProtagIdx];
     if (cur) {
       cur.group.position.set(pos.x, pos.y - 0.86, pos.z);
@@ -348,7 +377,12 @@ export class CharacterManager {
     const moveZ = camFwdZ * controls.forward + camRightZ * controls.right;
     const moveMag = Math.hypot(moveX, moveZ);
 
-    const wantsSprint = controls.sprint && moveMag > 0.1 && this.stamina > 4;
+    // Hysteresis prevents toggling sprint every tick at the stamina threshold.
+    if (this.stamina <= 4) this.exhausted = true;
+    if (this.stamina >= 24) this.exhausted = false;
+    const wantsSprint = controls.sprint && moveMag > 0.1 && !this.exhausted;
+    this.previousPos.copy(this.playerPos);
+    this.previousHeading = this.playerHeading;
     if (wantsSprint) this.stamina = Math.max(0, this.stamina - dt * 22);
     else this.stamina = Math.min(100, this.stamina + dt * 16);
 
@@ -363,7 +397,7 @@ export class CharacterManager {
 
     if (this.playerGrounded) {
       this.coyoteTimer = 0.12;
-      if (this.playerVy < 0) this.playerVy = -1.2;
+      this.playerVy = -1.2;
     } else {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
       this.playerVy += this.physics.gravityY * dt;
@@ -375,11 +409,16 @@ export class CharacterManager {
       this.playerGrounded = false;
     }
 
+    this.push = this.interiors.step(dt, this.playerPos, moveX, moveZ, this.playerGrounded);
+    const stride = this.push ? Math.min(1, this.interiors.pushSpeed / Math.max(.01, Math.hypot(this.playerVel.x, this.playerVel.z))) : 1;
+    // Inside the flat city the seamless slab already supports the capsule. Testing
+    // both it and the coplanar triangle edges causes false autosteps at speed.
+    const flat = Math.abs(this.playerPos.x)<195.4 && Math.abs(this.playerPos.z)<195.4;
     this.playerController.computeColliderMovement(this.playerCollider, {
-      x: this.playerVel.x * dt,
+      x: this.playerVel.x * stride * dt,
       y: this.playerVy * dt,
-      z: this.playerVel.z * dt,
-    });
+      z: this.playerVel.z * stride * dt,
+    }, undefined, undefined, flat ? this.ignoreUrbanTrimesh : undefined);
     const corrected = this.playerController.computedMovement();
     this.playerGrounded = this.playerController.computedGrounded();
 
@@ -387,10 +426,29 @@ export class CharacterManager {
     const nx = THREE.MathUtils.clamp(cur.x + corrected.x, WORLD_MIN_X + 16, WORLD_MAX_X - 16);
     const nz = THREE.MathUtils.clamp(cur.z + corrected.z, WORLD_MIN_Z + 16, WORLD_MAX_Z - 16);
     const minGroundY = Math.max(WATER_LEVEL - 0.15, getTerrainHeight(nx, nz)) + 0.84;
-    const ny = Math.max(minGroundY, cur.y + corrected.y);
+    let ny = Math.max(minGroundY, cur.y + corrected.y);
+    // Large cuboids can report a few centimetres of contact error. Resolve only
+    // a nearby static support at the feet, never snap a jump or a drop mid-air.
+    if (flat && this.playerVy <= 0) {
+      const api = this.physics.rapier;
+      this.floorRay ??= new api.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+      const ray = this.floorRay;
+      ray.origin.x = nx;
+      ray.origin.y = ny;
+      ray.origin.z = nz;
+      const support = this.physics.world.castRay(ray, 1, true, api.QueryFilterFlags.ONLY_FIXED,
+        undefined, undefined, undefined, this.ignoreUrbanTrimesh);
+      if (support && Math.abs(support.timeOfImpact - .91) < .085) {
+        ny += .91 - support.timeOfImpact;
+        this.playerGrounded = true;
+      }
+    }
 
     this.playerBody.setNextKinematicTranslation({ x: nx, y: ny, z: nz });
     this.playerPos.set(nx, ny, nz);
+    const measured = Math.hypot(nx - cur.x, nz - cur.z) / dt;
+    this.speed += (measured - this.speed) * (1 - Math.exp(-dt * 14));
+    this.airTime = this.playerGrounded ? 0 : this.airTime + dt;
 
     const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
     if (horizSpeed > 0.45) {
@@ -409,6 +467,8 @@ export class CharacterManager {
           this.playerVel.x += Math.sin(a) * 14;
           this.playerVel.z += Math.cos(a) * 14;
           this.playerVy = 5.5;
+          this.playerGrounded = false;
+          this.coyoteTimer = 0;
           this.hp = Math.max(0, this.hp - 18);
           onHitByCar(18);
           break;
@@ -416,37 +476,48 @@ export class CharacterManager {
       }
     }
 
-    // Smooth ReadyPlayerMe human skeletal transitions: Idle <-> Walk <-> Run <-> Jump!
-    const protag = this.protagonists[this.activeProtagIdx];
-    const nextAnim: HumanAnimKey = !this.playerGrounded
-      ? 'jump'
-      : horizSpeed > 5.6
-        ? 'run'
-        : horizSpeed > 0.5
-          ? 'walk'
-          : 'idle';
+    return this.speed;
+  }
 
-    if (nextAnim !== this.playerAnim) {
-      const fromAct = protag.actions.get(this.playerAnim);
-      const toAct = protag.actions.get(nextAnim) ?? protag.actions.get('idle');
-      if (toAct) {
-        toAct.reset().fadeIn(0.16).play();
-        fromAct?.fadeOut(0.16);
-      }
-      this.playerAnim = nextAnim;
+  // Run the skeleton once per display frame. Both the camera and visible avatar
+  // sample the same pair of physics poses, including on frames with zero ticks.
+  public syncPlayer(dt: number, alpha: number): number {
+    const rig = this.protagonists[this.activeProtagIdx];
+    const lastHeight = this.renderPos.y;
+    this.renderPos.lerpVectors(this.previousPos, this.playerPos, alpha);
+    if (this.playerGrounded && Math.abs(lastHeight-this.renderPos.y) < .5) {
+      this.renderPos.y = THREE.MathUtils.lerp(lastHeight, this.renderPos.y, 1-Math.exp(-dt*26));
     }
+    const heading = lerpAngle(this.previousHeading, this.playerHeading, alpha);
+    const moving = THREE.MathUtils.smoothstep(this.speed, .12, 2.4);
+    const sprint = THREE.MathUtils.smoothstep(this.speed, 4.1, 7.3);
+    this.runMix += (sprint-this.runMix) * (1-Math.exp(-dt*12));
+    const airborne = this.airTime > .09 || (!this.playerGrounded && this.playerVy > 1);
+    this.airMix += (Number(airborne)-this.airMix) * (1-Math.exp(-dt*16));
+    // walk.glb contains two strides, run.glb one. Sync their right-foot passes,
+    // preserving phase on reversals, stamina changes and protagonist switches.
+    const rate = THREE.MathUtils.lerp(1.45, 2.25, this.runMix);
+    this.cadence = (this.cadence + dt * rate * moving * (1-this.airMix)) % 2;
+    const ground = 1-this.airMix;
+    rig.actions.get('idle')!.setEffectiveWeight((1-moving)*ground);
+    const pose = (name: 'walk' | 'run' | 'jump', weight: number, phase: number) => {
+      const action = rig.actions.get(name)!;
+      action.time = action.getClip().duration * phase;
+      action.setEffectiveWeight(weight);
+    };
+    pose('walk', moving*ground*(1-this.runMix), ((this.cadence+.09)%2)/2);
+    pose('run', moving*ground*this.runMix, (this.cadence+.02)%1);
+    // Keep the landing pose while fading it out instead of rewinding on touchdown.
+    if (airborne) this.jumpPhase = Math.min(.89, .18 + this.airTime*.64);
+    pose('jump', this.airMix, this.jumpPhase);
 
-    const activeAct = protag.actions.get(this.playerAnim);
-    if (activeAct) {
-      if (this.playerAnim === 'run') activeAct.timeScale = horizSpeed / 6.2;
-      else if (this.playerAnim === 'walk') activeAct.timeScale = horizSpeed / 3.0;
-      else activeAct.timeScale = 1.0;
-    }
-    protag.mixer.update(dt);
-
-    protag.group.position.set(nx, ny - 0.86, nz);
-    protag.group.rotation.y = this.playerHeading;
-    return horizSpeed;
+    rig.group.position.copy(this.renderPos);
+    rig.group.position.y -= .90;
+    rig.group.rotation.y = heading;
+    rig.arm.restore();
+    rig.mixer.update(dt);
+    rig.arm.apply(this.push, heading);
+    return this.speed;
   }
 
   public updatePedestrians(
@@ -554,9 +625,15 @@ export class CharacterManager {
       p.perimeterT += p.baseSpeed * p.dir * dt;
       const cur = this.perimeterPoint(p.blockX, p.blockZ, p.halfSide, p.perimeterT);
       const nxt = this.perimeterPoint(p.blockX, p.blockZ, p.halfSide, p.perimeterT + p.dir * 0.9);
-      p.pos.set(cur.x, 0.22, cur.z);
-      p.heading = Math.atan2(nxt.x - cur.x, nxt.z - cur.z);
-      p.group.position.set(p.pos.x, 0.22, p.pos.z);
+      // Rejoin the sidewalk gradually after a scare instead of snapping back.
+      const offset = Math.hypot(cur.x-p.pos.x, cur.z-p.pos.z);
+      const rejoin = Math.min(1, dt*3.5 / Math.max(.001, offset));
+      const heading = offset > .35 ? Math.atan2(cur.x-p.pos.x, cur.z-p.pos.z) : Math.atan2(nxt.x-cur.x, nxt.z-cur.z);
+      p.pos.x += (cur.x-p.pos.x)*rejoin;
+      p.pos.z += (cur.z-p.pos.z)*rejoin;
+      p.pos.y = this.npcGroundY(p.pos.x, p.pos.z);
+      p.heading = lerpAngle(p.heading, heading, 1-Math.exp(-dt*12));
+      p.group.position.copy(p.pos);
       p.group.rotation.y = p.heading;
     }
   }

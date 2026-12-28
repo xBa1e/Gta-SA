@@ -70,6 +70,10 @@ export class StormEffects {
     this.budget = density[q];
   }
 
+  hideRain(): void {
+    this.drops.visible = false;
+  }
+
   update(weather: WeatherCycle, camera: THREE.Vector3, focus: THREE.Vector3): void {
     const u = this.uniforms;
     u.uWeatherTime.value = weather.elapsed;

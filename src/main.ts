@@ -8,6 +8,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { AssetLoader } from './assets/AssetLoader';
 import { PhysicsWorld } from './physics/PhysicsWorld';
 import { CityBuilder } from './world/CityBuilder';
+import { installPixelPalette, pixelResolution } from './world/PixelArt';
 import { weatherLabels, weatherModes, type WeatherMode } from './world/WeatherCycle';
 import { getSurfaceHeight } from './world/TerrainHeight';
 import { ParticleSystem } from './world/Particles';
@@ -141,7 +142,7 @@ class VicePalmasGame {
     this.vehicleMgr = new VehicleManager(this.scene, this.assets, this.physics, this.particles);
     this.vehicleMgr.spawnInitialFleet();
 
-    this.charMgr = new CharacterManager(this.scene, this.assets, this.physics);
+    this.charMgr = new CharacterManager(this.scene, this.assets, this.physics, this.city.interiors);
     this.charMgr.init();
 
     this.nav = new NavigationSystem(this.scene);
@@ -173,7 +174,7 @@ class VicePalmasGame {
     });
 
     this.bindInputs();
-    // Default to silky 60fps 'high' (single-pass MSAA PBR + shadows); user can toggle Ultra Bloom in Esc menu
+    // Integer texels are upscaled only on the world canvas. HUD and map remain full resolution.
     this.applyQuality(matchMedia('(pointer: coarse)').matches ? 'fast' : 'high');
 
     // Settle all parked vehicles & destructible props cleanly before gameplay starts
@@ -205,7 +206,7 @@ class VicePalmasGame {
   private setupRenderer(): void {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
+      antialias: false,
       powerPreference: 'high-performance',
     });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -228,7 +229,9 @@ class VicePalmasGame {
       1.15
     );
     this.composer.addPass(this.bloomPass);
-    this.composer.addPass(new OutputPass());
+    const output = new OutputPass();
+    installPixelPalette(output);
+    this.composer.addPass(output);
 
     window.addEventListener('resize', () => this.onResize());
     this.onResize();
@@ -237,8 +240,9 @@ class VicePalmasGame {
   private onResize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    this.renderer.setSize(w, h, false);
-    this.composer.setSize(w, h);
+    const [px, py] = pixelResolution(w, h, this.quality, this.renderScale);
+    this.renderer.setSize(px, py, false);
+    this.composer.setSize(px, py);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -249,7 +253,6 @@ class VicePalmasGame {
     this.renderScale = 1.0;
     this.perfTime = 0;
     this.perfFrames = 0;
-    this.applyPixelRatio();
     if (q === 'ultra') {
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.needsUpdate = true;
@@ -265,15 +268,6 @@ class VicePalmasGame {
     this.onResize();
   }
 
-  private applyPixelRatio(): void {
-    const dpr = window.devicePixelRatio || 1;
-    const cap = this.quality === 'ultra' ? 1.75 : this.quality === 'high' ? 1.45 : 1.0;
-    const budget = this.quality === 'ultra' ? 2800000 : this.quality === 'high' ? 1800000 : 1100000;
-    const budgetRatio = Math.sqrt(budget / Math.max(1, window.innerWidth * window.innerHeight));
-    const ratio = Math.min(dpr, cap, budgetRatio) * this.renderScale;
-    this.renderer.setPixelRatio(Math.max(0.75, ratio));
-  }
-
   private tuneResolution(dt: number): void {
     if (dt <= 0 || dt > 0.25) return;
     this.perfTime += dt;
@@ -283,7 +277,6 @@ class VicePalmasGame {
     const next = THREE.MathUtils.clamp(this.renderScale + (fps < 30 ? -0.1 : fps > 54 ? 0.05 : 0), 0.72, 1.0);
     if (Math.abs(next - this.renderScale) > 0.01) {
       this.renderScale = next;
-      this.applyPixelRatio();
       this.onResize();
     }
     this.perfTime = 0;
@@ -783,8 +776,7 @@ class VicePalmasGame {
 
     const shift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchBoost;
     const space = this.keys.has('Space') || this.touchJump;
-    const jump = this.jumpQueued;
-    this.jumpQueued = false;
+    const jump = this.jumpQueued; // Consumed once on the next physics tick.
 
     return {
       forward,
@@ -845,6 +837,20 @@ class VicePalmasGame {
       },
     };
 
+    const onHit = () => {
+      this.hud.flashDamage();
+      this.audio.playImpact(12);
+      if (this.charMgr.hp <= 0) {
+        this.charMgr.hp = 100;
+        this.sandbox.money = Math.max(0, this.sandbox.money - 250);
+        this.charMgr.teleportPlayer(new THREE.Vector3(36, 1.5, 22), Math.PI);
+        this.hud.showBanner({
+          title: 'WASTED · 医疗急救',
+          subtitle: '医疗费 -$250 · 已送回海洋大道',
+          accent: '#f43f5e',
+        });
+      }
+    };
     // Fixed 60Hz Rapier3D physics accumulator (max 3 substeps/frame) -> rock-solid high-speed stability!
     this.physicsAcc = Math.min(this.FIXED_DT * 3, this.physicsAcc + dt);
     while (this.physicsAcc >= this.FIXED_DT) {
@@ -855,6 +861,9 @@ class VicePalmasGame {
         this.charMgr.playerPos,
         this.sandbox.wantedLevel
       );
+      if (this.activeCar) this.city.interiors.step(this.FIXED_DT, null);
+      else this.charMgr.updatePlayerOnFoot(this.FIXED_DT, controls, this.camYaw, this.vehicleMgr.vehicles, onHit);
+      this.jumpQueued = controls.jump = false;
       this.physics.step(this.FIXED_DT);
       this.vehicleMgr.postPhysicsStep(this.activeCar, vehicleCallbacks);
       this.physicsAcc -= this.FIXED_DT;
@@ -879,26 +888,7 @@ class VicePalmasGame {
         !!this.activeCar.sirenBar?.active
       );
     } else {
-      const walkSpeed = this.charMgr.updatePlayerOnFoot(
-        dt,
-        controls,
-        this.camYaw,
-        this.vehicleMgr.vehicles,
-        () => {
-          this.hud.flashDamage();
-          this.audio.playImpact(12);
-          if (this.charMgr.hp <= 0) {
-            this.charMgr.hp = 100;
-            this.sandbox.money = Math.max(0, this.sandbox.money - 250);
-            this.charMgr.teleportPlayer(new THREE.Vector3(36, 1.5, 22), Math.PI);
-            this.hud.showBanner({
-              title: 'WASTED · 医疗急救',
-              subtitle: '医疗费 -$250 · 已送回海洋大道',
-              accent: '#f43f5e',
-            });
-          }
-        }
-      );
+      const walkSpeed = this.charMgr.syncPlayer(dt, alpha);
       this.audio.updateVehicleAudio(false, 0, 0, 60, 0, false, false);
       this.audio.updateFootsteps(dt, walkSpeed, this.charMgr.playerGrounded);
     }
@@ -982,7 +972,7 @@ class VicePalmasGame {
       return;
     }
 
-    const focus = this.charMgr.playerPos.clone();
+    const focus = (this.activeCar ? this.charMgr.playerPos : this.charMgr.renderPos).clone();
     focus.y += this.activeCar ? 1.12 : 0.78;
 
     // Only auto-align behind moving car if the player hasn't moved the mouse recently
@@ -1032,6 +1022,7 @@ class VicePalmasGame {
     const sy = Math.cos(shakePhase * 1.3) * this.camShake * 0.35;
 
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+    if (!this.activeCar) this.city.interiors.clipCamera(focus, this.camera.position, dt);
     this.camera.lookAt(this.camLook);
   }
 
@@ -1086,6 +1077,9 @@ class VicePalmasGame {
         },
         district: this.city.getDistrictAt(this.charMgr.playerPos.x, this.charMgr.playerPos.z),
         hour: +this.city.hour.toFixed(2),
+        building: this.city.interiors.inside(this.charMgr.playerPos)?.name ?? null,
+        pushing: this.city.interiors.pushing,
+        grounded: this.charMgr.playerGrounded,
         weather: {
           mode: this.city.weather.mode, rain: this.city.weather.rain, wetness: this.city.weather.wetness,
           cloud: this.city.weather.cloud, flash: this.city.weather.flash,

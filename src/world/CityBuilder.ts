@@ -35,6 +35,7 @@ import {
   queryMountainRoad,
 } from './TerrainHeight';
 import { LeonidaBiomesBuilder } from './LeonidaBiomes';
+import { BuildingInteriors } from './BuildingInteriors';
 import { WeatherCycle } from './WeatherCycle';
 import { StormEffects } from './StormEffects';
 
@@ -66,6 +67,7 @@ export const LANDMARKS: LandmarkStop[] = [
 ];
 
 export class CityBuilder {
+  readonly interiors: BuildingInteriors;
   readonly weather = new WeatherCycle();
   storm!: StormEffects;
   public footprints: BuildingFootprint[] = [];
@@ -121,6 +123,7 @@ export class CityBuilder {
     private envMap: THREE.Texture | null,
     private physics: PhysicsWorld
   ) {
+    this.interiors = new BuildingInteriors(scene, physics);
     let s = 6062026;
     this.rand = () => {
       s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
@@ -152,12 +155,14 @@ export class CityBuilder {
       neonMaterials: this.neonMaterials,
       neonLights: this.neonLights,
       footprints: this.footprints,
+      interiors: this.interiors,
       stuntRamps: this.stuntRamps,
       wetAsphalt: (material) => this.enhanceWetNeonRoadMaterial(material),
       addPalmTree: (x, z, yOverride) => this.addRealisticPalmTree(x, z, yOverride),
       addStuntRamp: (name, x, z, w, l, h, yaw, baseY) => this.addStuntRamp(name, x, z, w, l, h, yaw, baseY),
     });
     this.biomes.buildAll();
+    this.interiors.finish();
 
     // Flush ALL ~110 palm trees across every biome into just 2 InstancedMesh draw calls!
     this.flushInstancedPalms();
@@ -468,7 +473,7 @@ export class CityBuilder {
     this.scene.add(terrainMesh);
 
     // Exact Rapier3D static trimesh physics collider matching EVERY mountain, slope, beach, and island!
-    this.physics.createTerrainTrimesh(terrainGeo, 1.0);
+    this.physics.terrainCollider = this.physics.createTerrainTrimesh(terrainGeo, 1.0);
     // Dedicated seamless flat cuboid collider across the urban basin [-196..196] at y=+0.002
     // so 250 km/h supercar wheels NEVER snag on internal trimesh triangle edges on city avenues!
     this.physics.createStaticBox(0, -0.498, 0, 196, 0.5, 196, 0, 0, 1.0);
@@ -1150,14 +1155,14 @@ export class CityBuilder {
     this.emissiveFacades.push(darkGlassCore);
 
     // Sleek circular podium & cantilevered sweeping concrete porte-cochere drive-through canopy
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(13.5, 14.0, 34, 32), darkGlassCore);
-    core.position.y = 17;
+    const core = new THREE.Mesh(new THREE.CylinderGeometry(13.5, 14.0, 28.8, 32), darkGlassCore);
+    core.position.y = 19.6;
     core.castShadow = core.receiveShadow = true;
     group.add(core);
 
-    const lobbyRing = new THREE.Mesh(new THREE.CylinderGeometry(14.6, 14.6, 5.2, 32), lobbyMat);
-    lobbyRing.position.y = 2.6;
-    group.add(lobbyRing);
+    this.interiors.add(group, {
+      name: 'Pegassi Residences', kind: 'rotunda', width: 28.6, depth: 28.6, height: 5.2, facade: lobbyMat,
+    });
 
     const canopy = new THREE.Mesh(new THREE.CylinderGeometry(19.5, 19.2, 0.65, 36), warmConcrete);
     canopy.position.y = 5.4;
@@ -1231,7 +1236,6 @@ export class CityBuilder {
     group.add(wash);
 
     this.scene.add(group);
-    this.physics.createStaticBox(cx, 18, cz, 14.5, 18, 14.5);
 
     // Entrance tropical courtyard palms + lush coastal shrub planters (ULTIMATE_EDITION_GROTTI_CHEETAH_01.jpg!)
     this.addRealisticPalmTree(cx - 18, cz + 18, 0.22);
@@ -1306,14 +1310,14 @@ export class CityBuilder {
     const lobbyH = 5.0;
 
     // Ground lobby + recessed porch terrace
-    const lobby = new THREE.Mesh(new THREE.BoxGeometry(w, lobbyH, d), lobbyMat);
-    lobby.position.y = lobbyH / 2;
-    lobby.castShadow = lobby.receiveShadow = true;
-    group.add(lobby);
+    this.interiors.add(group, {
+      name: 'Ocean View Hotel', kind: 'hotel', width: w, depth: d, height: lobbyH, facade: lobbyMat,
+    });
 
     // Fluted travertine Art Deco colonnade across the front porch
     const colMat = new THREE.MeshStandardMaterial({ color: 0xefe4d8, roughness: 0.72 });
     for (let sx = -16; sx <= 16; sx += 8) {
+      if (sx === 0) continue; // Clear path through the centre of the portico.
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.7, lobbyH, 14), colMat);
       col.position.set(sx, lobbyH / 2, d / 2 + 2.4);
       col.castShadow = true;
@@ -1434,7 +1438,6 @@ export class CityBuilder {
     group.add(neonWash);
 
     this.scene.add(group);
-    this.physics.createStaticBox(cx, 0.22 + h / 2, cz, (w + 1.2) / 2, h / 2, (d + 1.2) / 2);
 
     this.footprints.push({
       x: cx,
@@ -1616,10 +1619,10 @@ export class CityBuilder {
     group.position.set(x, 0.22, z);
 
     const lobbyH = 4.4;
-    const lobby = new THREE.Mesh(new THREE.BoxGeometry(w + 0.4, lobbyH, d + 0.4), lobbyMat);
-    lobby.position.y = lobbyH / 2;
-    lobby.castShadow = lobby.receiveShadow = true;
-    group.add(lobby);
+    this.interiors.add(group, {
+      name: title, kind: 'hotel', width: w+.4, depth: d+.4, height: lobbyH, facade: lobbyMat,
+      yaw: z < Math.round(z/72)*72 ? Math.PI : 0,
+    });
 
     const canopy = new THREE.Mesh(new THREE.BoxGeometry(w + 2.2, 0.35, d + 2.2), trimMat);
     canopy.position.y = lobbyH + 0.15;
@@ -1713,7 +1716,6 @@ export class CityBuilder {
     }
 
     this.scene.add(group);
-    this.physics.createStaticBox(x, 0.22 + h / 2, z, (w + 0.8) / 2, h / 2, (d + 0.8) / 2);
 
     this.footprints.push({
       x,
@@ -1745,10 +1747,10 @@ export class CityBuilder {
     group.position.set(x, 0.22, z);
 
     const podiumH = 5.4;
-    const podium = new THREE.Mesh(new THREE.BoxGeometry(w + 1.2, podiumH, d + 1.2), lobbyMat);
-    podium.position.y = podiumH / 2;
-    podium.castShadow = podium.receiveShadow = true;
-    group.add(podium);
+    this.interiors.add(group, {
+      name: 'Downtown Lobby', kind: 'office', width: w+1.2, depth: d+1.2, height: podiumH, facade: lobbyMat,
+      yaw: z < Math.round(z/72)*72 ? Math.PI : 0,
+    });
 
     const neonMat = new THREE.MeshStandardMaterial({
       color: neonHex,
@@ -1832,7 +1834,6 @@ export class CityBuilder {
     }
 
     this.scene.add(group);
-    this.physics.createStaticBox(x, 0.22 + (podiumH + mainH) / 2, z, (w + 1.0) / 2, (podiumH + mainH) / 2, (d + 1.0) / 2);
 
     this.footprints.push({
       x,
@@ -2022,7 +2023,12 @@ export class CityBuilder {
       roughness: 0.28,
     });
 
-    for (const sx of [-5.8, 5.8]) {
+    // The east wall gets a pedestrian exit. Leave both drive-through bays open.
+    this.interiors.add(group, {
+      name: "Pay 'n' Spray", kind: 'garage', width: 14, depth: 11.6, height: 5.2, facade: wallMat, yaw: Math.PI/2,
+    });
+    {
+      const sx = -5.8;
       const sideWall = new THREE.Mesh(new THREE.BoxGeometry(1.0, 5.2, 14), wallMat);
       sideWall.position.set(sx, 2.6, 0);
       sideWall.castShadow = sideWall.receiveShadow = true;
@@ -2440,7 +2446,9 @@ export class CityBuilder {
       headlightsBroken?: boolean;
     } | null
   ): void {
+    this.interiors.updateVisibility(camPos);
     this.storm.update(this.weather, camPos, focusPos);
+    if (this.interiors.inside(camPos)) this.storm.hideRain();
     const { cloud, flash, rain } = this.weather;
     if (this.autoCycleTime) {
       this.hour = (this.hour + dt * 0.025) % 24;

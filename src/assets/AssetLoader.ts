@@ -177,15 +177,29 @@ export class AssetLoader {
       // Skip scale tracks and skip Hips.position on retargeted Mixamo skeletons (cm vs m scale)
       if (prop === 'scale') continue;
       if (prop === 'position') {
-        if (addMixamoPrefix) continue;
-        // Zero out horizontal X/Z drift while keeping natural vertical bobbing
+        // The run clip includes joint translations from a different body. Keep the
+        // avatar's bone lengths and let the capsule provide all travel and jump height.
+        if (addMixamoPrefix || nodeName !== 'Hips') continue;
         if (nodeName === 'Hips' && track.values.length >= 3) {
-          const baseX = track.values[0];
-          const baseZ = track.values[2];
           for (let i = 0; i < track.values.length; i += 3) {
-            track.values[i] = baseX;
-            track.values[i + 2] = baseZ;
+            track.values[i] = 0;
+            track.values[i + 2] = 0;
+            if (newName === 'jump') track.values[i + 1] = Math.min(1.04, track.values[i + 1]);
           }
+        }
+      }
+
+      // Meet at the midpoint of the two end poses, spreading the correction over
+      // adjacent samples. In particular run.glb has a 12° seam at the thigh.
+      if ((newName === 'walk' || newName === 'run') && track.times.length > 2) {
+        const v = track.values;
+        if (prop === 'quaternion') {
+          const mid = new THREE.Quaternion().fromArray(v).slerp(new THREE.Quaternion().fromArray(v, v.length - 4), .5);
+          for (const i of [0, 4, v.length - 8, v.length - 4]) {
+            new THREE.Quaternion().fromArray(v, i).slerp(mid, i === 0 || i === v.length - 4 ? 1 : .15).toArray(v, i);
+          }
+        } else if (prop === 'position') {
+          v[1] = v[v.length - 2] = (v[1] + v[v.length - 2]) / 2;
         }
       }
 
