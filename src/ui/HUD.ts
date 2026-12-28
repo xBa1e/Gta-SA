@@ -12,6 +12,8 @@ import {
 import type { SandboxBanner, SandboxSystem } from '../systems/SandboxSystem';
 import type { NavigationSystem } from '../systems/NavigationSystem';
 import type { WeatherMode } from '../world/WeatherCycle';
+import type { LocationInfo } from '../world/BuildingInteriors';
+import type { ElevatorHUDState } from '../world/ElevatorSystem';
 import type {
   QualityPreset,
   ShopZone,
@@ -31,6 +33,7 @@ export interface HUDCallbacks {
   onToggleMute: () => boolean;
   onRespawnCenter: () => void;
   onQuickAction: (action: string) => void;
+  onSelectElevatorFloor: (floorIndex: number) => void;
   onResume: () => void;
 }
 
@@ -84,6 +87,11 @@ export class HUD {
   private dmgRightEl = document.getElementById('dmgZoneRight')!;
 
   private interactPrompt = document.getElementById('interactPrompt')!;
+  private elevatorPanel = document.getElementById('elevatorPanel')!;
+  private elevTitleEl = document.getElementById('elevTitle')!;
+  private elevFloorEl = document.getElementById('elevFloor')!;
+  private elevGridEl = document.getElementById('elevGrid')!;
+  private elevBuiltKey = '';
   private lockHintEl = document.getElementById('lockHint')!;
   private btnEnter = document.getElementById('btnEnter')!;
   private btnFlip = document.getElementById('btnFlip')!;
@@ -243,7 +251,9 @@ export class HUD {
     playerHp: number,
     playerStamina: number,
     vehicles: VehicleInstance[],
-    nitroOn: boolean
+    nitroOn: boolean,
+    locationInfo: LocationInfo | null = null,
+    elevatorHud: ElevatorHUDState | null = null
   ): void {
     this.cashEl.textContent = '$' + sandbox.money.toLocaleString();
 
@@ -253,7 +263,14 @@ export class HUD {
     this.syncWeather(city);
 
     this.starsEls.forEach((el, idx) => el.classList.toggle('on', idx < sandbox.wantedLevel));
-    this.districtEl.textContent = city.getDistrictAt(playerPos.x, playerPos.z);
+    if (locationInfo) {
+      const fl = `${locationInfo.floorIndex + 1}F/${locationInfo.floorCount}F`;
+      this.districtEl.textContent = locationInfo.roomLabel
+        ? `${locationInfo.buildingName} · ${fl} · ${locationInfo.roomLabel}`
+        : `${locationInfo.buildingName} · ${fl}`;
+    } else {
+      this.districtEl.textContent = city.getDistrictAt(playerPos.x, playerPos.z);
+    }
 
     // GPS Waypoint status badge
     if (nav.waypoint.active) {
@@ -264,6 +281,7 @@ export class HUD {
     }
 
     if (activeCar) {
+      this.elevatorPanel.hidden = true;
       this.vehicleBadgeEl.hidden = false;
       this.vehicleBadgeEl.textContent = `${activeCar.spec.displayName} · ${activeCar.spec.category}`;
       this.speedoEl.hidden = false;
@@ -330,7 +348,54 @@ export class HUD {
       this.speedoEl.hidden = true;
       this.btnFlip.hidden = true;
       this.btnEnter.innerHTML = '<kbd>E</kbd> 上车';
-      if (nearbyShop) {
+      if (elevatorHud && elevatorHud.playerInside) {
+        this.elevatorPanel.hidden = false;
+        this.elevTitleEl.textContent = `${elevatorHud.buildingName} · 电梯`;
+        const arrow =
+          elevatorHud.phase === 'moving'
+            ? elevatorHud.targetFloor > elevatorHud.displayFloor
+              ? ' ▲'
+              : ' ▼'
+            : '';
+        this.elevFloorEl.textContent = `${elevatorHud.displayFloor + 1}F/${elevatorHud.floorCount}F${arrow}`;
+        const key = `${elevatorHud.buildingName}:${elevatorHud.floorCount}`;
+        if (this.elevBuiltKey !== key) {
+          this.elevBuiltKey = key;
+          this.elevGridEl.innerHTML = '';
+          for (let f = 0; f < elevatorHud.floorCount; f++) {
+            const btn = document.createElement('button');
+            btn.className = 'elev-btn';
+            btn.dataset.floor = String(f);
+            btn.textContent = f === elevatorHud.floorCount - 1 ? `${f + 1}F顶` : `${f + 1}F`;
+            btn.addEventListener('click', () => this.cb.onSelectElevatorFloor(f));
+            this.elevGridEl.appendChild(btn);
+          }
+        }
+        for (const child of Array.from(this.elevGridEl.children)) {
+          const b = child as HTMLButtonElement;
+          const f = Number(b.dataset.floor);
+          b.classList.toggle('here', f === elevatorHud.displayFloor);
+          b.classList.toggle('target', elevatorHud.phase === 'moving' && f === elevatorHud.targetFloor);
+        }
+      } else {
+        this.elevatorPanel.hidden = true;
+      }
+
+      if (elevatorHud && elevatorHud.playerInside) {
+        this.interactPrompt.hidden = false;
+        this.interactPrompt.innerHTML =
+          elevatorHud.phase === 'moving'
+            ? `电梯运行中 · ${elevatorHud.displayFloor + 1}F → ${elevatorHud.targetFloor + 1}F`
+            : `电梯内 (${elevatorHud.currentFloor + 1}F) · <kbd>E</kbd> 上楼 · <kbd>Q</kbd> 下楼 · <kbd>1-9</kbd>/<kbd>0</kbd> 直达`;
+      } else if (elevatorHud && elevatorHud.playerNearOutside) {
+        this.interactPrompt.hidden = false;
+        this.interactPrompt.innerHTML =
+          elevatorHud.phase === 'moving'
+            ? `电梯正在赶来… (${elevatorHud.displayFloor + 1}F → ${elevatorHud.playerFloor + 1}F)`
+            : elevatorHud.currentFloor === elevatorHud.playerFloor && elevatorHud.phase === 'open'
+              ? `电梯门已开 (${elevatorHud.playerFloor + 1}F) · 直接走入轿厢`
+              : `按 <kbd>E</kbd> 呼叫电梯（当前在 ${elevatorHud.currentFloor + 1}F）`;
+      } else if (nearbyShop) {
         this.interactPrompt.hidden = false;
         const priceTag = nearbyShop.cost > 0 ? `$${nearbyShop.cost}` : '免费';
         this.interactPrompt.innerHTML = nearbyShop.requiresVehicle

@@ -1155,28 +1155,35 @@ export class CityBuilder {
     this.emissiveFacades.push(darkGlassCore);
 
     // Sleek circular podium & cantilevered sweeping concrete porte-cochere drive-through canopy
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(13.5, 14.0, 28.8, 32), darkGlassCore);
+    // Open-ended outer glass cylinder + rooftop cap so upper floors inside have unobstructed views & stairwells!
+    const core = new THREE.Mesh(new THREE.CylinderGeometry(13.5, 14.0, 28.8, 32, 1, true), darkGlassCore);
     core.position.y = 19.6;
     core.castShadow = core.receiveShadow = true;
     group.add(core);
 
+    const roofCap = new THREE.Mesh(new THREE.CircleGeometry(13.6, 32), warmConcrete);
+    roofCap.rotation.x = -Math.PI / 2;
+    roofCap.position.y = 34.02;
+    group.add(roofCap);
+
     this.interiors.add(group, {
-      name: 'Pegassi Residences', kind: 'rotunda', width: 28.6, depth: 28.6, height: 5.2, facade: lobbyMat,
+      name: 'Pegassi Residences',
+      kind: 'rotunda',
+      width: 28.6,
+      depth: 28.6,
+      height: 5.2,
+      totalHeight: 35.6,
+      floorHeight: 3.8,
+      facade: lobbyMat,
     });
 
-    const canopy = new THREE.Mesh(new THREE.CylinderGeometry(19.5, 19.2, 0.65, 36), warmConcrete);
-    canopy.position.y = 5.4;
-    canopy.castShadow = true;
-    group.add(canopy);
+    this.addHollowRing(group, 19.5, 13.5, 0.65, 5.4, warmConcrete, true);
 
-    // 7 stacked sweeping curved concrete balcony rings + translucent glass rails + columns!
+    // 7 stacked sweeping curved concrete balcony rings (hollow inside radius 13.3 so upper interiors stay open!)
     for (let floor = 0; floor < 7; floor++) {
       const fy = 9.0 + floor * 3.8;
       const rad = floor % 2 === 0 ? 17.6 : 16.4;
-      const slab = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, 0.95, 36), warmConcrete);
-      slab.position.y = fy;
-      slab.castShadow = slab.receiveShadow = true;
-      group.add(slab);
+      this.addHollowRing(group, rad, 13.3, 0.95, fy, warmConcrete, true);
 
       const rail = new THREE.Mesh(new THREE.CylinderGeometry(rad - 0.12, rad - 0.12, 1.05, 36, 1, true), glassBalconyMat);
       rail.position.y = fy + 0.95;
@@ -1309,9 +1316,16 @@ export class CityBuilder {
     const h = 23;
     const lobbyH = 5.0;
 
-    // Ground lobby + recessed porch terrace
+    // Ground lobby + multi-story enterable Ocean View Hotel suites
     this.interiors.add(group, {
-      name: 'Ocean View Hotel', kind: 'hotel', width: w, depth: d, height: lobbyH, facade: lobbyMat,
+      name: 'Ocean View Hotel',
+      kind: 'hotel',
+      width: w,
+      depth: d,
+      height: lobbyH,
+      totalHeight: h,
+      floorHeight: 4.5,
+      facade: lobbyMat,
     });
 
     // Fluted travertine Art Deco colonnade across the front porch
@@ -1338,11 +1352,8 @@ export class CityBuilder {
       group.add(post);
     }
 
-    // Deep cantilevered marquee canopy with bright hot-magenta neon framing!
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(w + 3.2, 0.55, d + 6.4), trimMat);
-    canopy.position.set(0, lobbyH + 0.25, 1.2);
-    canopy.castShadow = true;
-    group.add(canopy);
+    // Deep cantilevered marquee canopy with bright hot-magenta neon framing (hollow inside so stairwell & elevator are open!)
+    this.addHollowRectFrame(group, w + 3.2, d + 6.4, w - 2.2, d - 2.2, 0.55, lobbyH + 0.25, trimMat, 1.2, true);
 
     const hotPinkNeon = new THREE.MeshStandardMaterial({
       color: 0xff2c8c,
@@ -1352,13 +1363,11 @@ export class CityBuilder {
     });
     this.neonMaterials.push(hotPinkNeon);
 
-    const canopyTube = new THREE.Mesh(new THREE.BoxGeometry(w + 3.5, 0.24, d + 6.6), hotPinkNeon);
-    canopyTube.position.set(0, lobbyH + 0.32, 1.2);
-    group.add(canopyTube);
+    this.addHollowRectFrame(group, w + 3.5, d + 6.6, w + 2.8, d + 5.9, 0.24, lobbyH + 0.32, hotPinkNeon, 1.2, false);
 
-    // Main stepped pastel coral Art Deco tower body + twin recessed wings
+    // Main stepped pastel coral Art Deco tower body (bottom cap stripped so 1F stairwell/elevator looks straight into 2F!)
     const bodyH = h - lobbyH;
-    const bodyGeo = new THREE.BoxGeometry(w - 2, bodyH, d - 2);
+    const bodyGeo = this.stripBottomFace(new THREE.BoxGeometry(w - 2, bodyH, d - 2));
     this.scaleBoxUVs(bodyGeo, (w - 2) / 12, bodyH / 12);
     const body = new THREE.Mesh(bodyGeo, facadeMat);
     body.position.y = lobbyH + bodyH / 2;
@@ -1372,13 +1381,11 @@ export class CityBuilder {
       group.add(fin);
     }
 
-    // Stepped Art Deco horizontal eyebrow balconies
+    // Stepped Art Deco horizontal eyebrow balconies (hollow perimeter frames so upper rooms are 100% clear!)
     for (let b = 0; b < 3; b++) {
       const by = lobbyH + 4.2 + b * 4.5;
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.32, d + 0.8), trimMat);
-      slab.position.y = by;
-      group.add(slab);
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(w + 0.4, 0.9, d + 0.6), glassBalconyMat);
+      this.addHollowRectFrame(group, w + 0.6, d + 0.8, w - 2.2, d - 2.2, 0.32, by, trimMat, 0, false);
+      const rail = new THREE.Mesh(this.stripTopAndBottomFaces(new THREE.BoxGeometry(w + 0.4, 0.9, d + 0.6)), glassBalconyMat);
       rail.position.y = by + 0.52;
       group.add(rail);
     }
@@ -1620,17 +1627,21 @@ export class CityBuilder {
 
     const lobbyH = 4.4;
     this.interiors.add(group, {
-      name: title, kind: 'hotel', width: w+.4, depth: d+.4, height: lobbyH, facade: lobbyMat,
-      yaw: z < Math.round(z/72)*72 ? Math.PI : 0,
+      name: title,
+      kind: 'hotel',
+      width: w + 0.4,
+      depth: d + 0.4,
+      height: lobbyH,
+      totalHeight: h,
+      floorHeight: 3.6,
+      facade: lobbyMat,
+      yaw: z < Math.round(z / 72) * 72 ? Math.PI : 0,
     });
 
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(w + 2.2, 0.35, d + 2.2), trimMat);
-    canopy.position.y = lobbyH + 0.15;
-    canopy.castShadow = true;
-    group.add(canopy);
+    this.addHollowRectFrame(group, w + 2.2, d + 2.2, w - 0.2, d - 0.2, 0.35, lobbyH + 0.15, trimMat, 0, true);
 
     const bodyH = h - lobbyH;
-    const bodyGeo = new THREE.BoxGeometry(w, bodyH, d);
+    const bodyGeo = this.stripBottomFace(new THREE.BoxGeometry(w, bodyH, d));
     this.scaleBoxUVs(bodyGeo, w / 12, bodyH / 12);
     const body = new THREE.Mesh(bodyGeo, facadeMat);
     body.position.y = lobbyH + bodyH / 2;
@@ -1640,12 +1651,9 @@ export class CityBuilder {
     const numBalc = Math.min(4, Math.floor(bodyH / 4.2));
     for (let b = 0; b < numBalc; b++) {
       const by = lobbyH + 3.2 + b * 4.0;
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(w + 1.4, 0.24, d + 1.4), trimMat);
-      slab.position.y = by;
-      slab.castShadow = true;
-      group.add(slab);
+      this.addHollowRectFrame(group, w + 1.4, d + 1.4, w - 0.2, d - 0.2, 0.24, by, trimMat, 0, true);
 
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(w + 1.32, 0.85, d + 1.32), glassBalconyMat);
+      const rail = new THREE.Mesh(this.stripTopAndBottomFaces(new THREE.BoxGeometry(w + 1.32, 0.85, d + 1.32)), glassBalconyMat);
       rail.position.y = by + 0.52;
       group.add(rail);
     }
@@ -1667,9 +1675,7 @@ export class CityBuilder {
     roofNeon.position.y = h - 0.1;
     group.add(roofNeon);
 
-    const canopyNeon = new THREE.Mesh(new THREE.BoxGeometry(w + 2.35, 0.18, d + 2.35), neonMat);
-    canopyNeon.position.y = lobbyH + 0.18;
-    group.add(canopyNeon);
+    this.addHollowRectFrame(group, w + 2.35, d + 2.35, w + 1.9, d + 1.9, 0.18, lobbyH + 0.18, neonMat, 0, false);
 
     // Vertical projecting glowing Art Deco neon marquee blade!
     if (verticalBladeMat) {
@@ -1747,9 +1753,25 @@ export class CityBuilder {
     group.position.set(x, 0.22, z);
 
     const podiumH = 5.4;
+    const mainH = h * 0.7;
+    const topW = w * 0.72;
+    const topD = d * 0.72;
+    const topH = h * 0.3;
+    const roofY = podiumH + mainH + topH;
+
     this.interiors.add(group, {
-      name: 'Downtown Lobby', kind: 'office', width: w+1.2, depth: d+1.2, height: podiumH, facade: lobbyMat,
-      yaw: z < Math.round(z/72)*72 ? Math.PI : 0,
+      name: 'Downtown Tower',
+      kind: 'office',
+      width: w + 1.2,
+      depth: d + 1.2,
+      height: podiumH,
+      totalHeight: roofY,
+      floorHeight: 3.8,
+      setbackHeight: podiumH + mainH,
+      setbackWidth: topW,
+      setbackDepth: topD,
+      facade: lobbyMat,
+      yaw: z < Math.round(z / 72) * 72 ? Math.PI : 0,
     });
 
     const neonMat = new THREE.MeshStandardMaterial({
@@ -1760,34 +1782,27 @@ export class CityBuilder {
     });
     this.neonMaterials.push(neonMat);
 
-    const neonBand = new THREE.Mesh(new THREE.BoxGeometry(w + 1.45, 0.28, d + 1.45), neonMat);
-    neonBand.position.y = podiumH + 0.14;
-    group.add(neonBand);
+    this.addHollowRectFrame(group, w + 1.45, d + 1.45, w + 0.85, d + 0.85, 0.28, podiumH + 0.14, neonMat, 0, false);
 
-    const mainH = h * 0.7;
-    const mainGeo = new THREE.BoxGeometry(w, mainH, d);
+    const mainGeo = this.stripBottomFace(new THREE.BoxGeometry(w, mainH, d));
     this.scaleBoxUVs(mainGeo, w / 16, mainH / 16);
     const mainMesh = new THREE.Mesh(mainGeo, facadeMat);
     mainMesh.position.y = podiumH + mainH / 2;
     mainMesh.castShadow = mainMesh.receiveShadow = true;
     group.add(mainMesh);
 
-    const topW = w * 0.72;
-    const topD = d * 0.72;
-    const topH = h * 0.3;
-    const topGeo = new THREE.BoxGeometry(topW, topH, topD);
+    const topGeo = this.stripBottomFace(new THREE.BoxGeometry(topW, topH, topD));
     this.scaleBoxUVs(topGeo, topW / 16, topH / 16);
     const topMesh = new THREE.Mesh(topGeo, facadeMat);
     topMesh.position.y = podiumH + mainH + topH / 2;
     topMesh.castShadow = topMesh.receiveShadow = true;
     group.add(topMesh);
 
-    const terraceRail = new THREE.Mesh(new THREE.BoxGeometry(w + 0.15, 1.1, d + 0.15), glassBalconyMat);
+    const terraceRail = new THREE.Mesh(this.stripTopAndBottomFaces(new THREE.BoxGeometry(w + 0.15, 1.1, d + 0.15)), glassBalconyMat);
     terraceRail.position.y = podiumH + mainH + 0.55;
     group.add(terraceRail);
 
     // Glowing architectural crown + vertical corner ribs (matching SQUALO_01.jpg emerald/cyan tower crowns!)
-    const roofY = podiumH + mainH + topH;
     const crown = new THREE.Mesh(new THREE.BoxGeometry(topW + 0.6, 1.0, topD + 0.6), trimMat);
     crown.position.y = roofY + 0.5;
     group.add(crown);
@@ -1851,6 +1866,92 @@ export class CityBuilder {
     for (let i = 0; i < uv.count; i++) {
       uv.setXY(i, uv.getX(i) * sx, uv.getY(i) * sy);
     }
+  }
+
+  private stripBottomFace(geo: THREE.BoxGeometry): THREE.BoxGeometry {
+    const idx = geo.index;
+    const norm = geo.attributes.normal;
+    if (!idx || !norm) return geo;
+    const kept: number[] = [];
+    for (let i = 0; i < idx.count; i += 3) {
+      const a = idx.getX(i);
+      if (norm.getY(a) < -0.9) continue;
+      kept.push(a, idx.getX(i + 1), idx.getX(i + 2));
+    }
+    geo.setIndex(kept);
+    return geo;
+  }
+
+  private stripTopAndBottomFaces(geo: THREE.BoxGeometry): THREE.BoxGeometry {
+    const idx = geo.index;
+    const norm = geo.attributes.normal;
+    if (!idx || !norm) return geo;
+    const kept: number[] = [];
+    for (let i = 0; i < idx.count; i += 3) {
+      const a = idx.getX(i);
+      if (Math.abs(norm.getY(a)) > 0.9) continue;
+      kept.push(a, idx.getX(i + 1), idx.getX(i + 2));
+    }
+    geo.setIndex(kept);
+    return geo;
+  }
+
+  private addHollowRectFrame(
+    group: THREE.Group,
+    outerW: number,
+    outerD: number,
+    innerW: number,
+    innerD: number,
+    thickness: number,
+    y: number,
+    mat: THREE.Material,
+    zOffset = 0,
+    castShadow = false
+  ): void {
+    const ox0 = -outerW * 0.5;
+    const ox1 = outerW * 0.5;
+    const oz0 = zOffset - outerD * 0.5;
+    const oz1 = zOffset + outerD * 0.5;
+    const ix0 = Math.max(ox0, -innerW * 0.5);
+    const ix1 = Math.min(ox1, innerW * 0.5);
+    const iz0 = Math.max(oz0, -innerD * 0.5);
+    const iz1 = Math.min(oz1, innerD * 0.5);
+    const pieces: Array<[number, number, number, number]> = [];
+    if (iz0 > oz0 + 0.02) pieces.push([0, (oz0 + iz0) * 0.5, outerW, iz0 - oz0]);
+    if (oz1 > iz1 + 0.02) pieces.push([0, (iz1 + oz1) * 0.5, outerW, oz1 - iz1]);
+    const midD = Math.max(0.02, iz1 - iz0);
+    if (ix0 > ox0 + 0.02) pieces.push([(ox0 + ix0) * 0.5, (iz0 + iz1) * 0.5, ix0 - ox0, midD]);
+    if (ox1 > ix1 + 0.02) pieces.push([(ix1 + ox1) * 0.5, (iz0 + iz1) * 0.5, ox1 - ix1, midD]);
+    for (const [px, pz, pw, pd] of pieces) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(pw, thickness, pd), mat);
+      m.position.set(px, y, pz);
+      m.castShadow = castShadow;
+      m.receiveShadow = castShadow;
+      group.add(m);
+    }
+  }
+
+  private addHollowRing(
+    group: THREE.Group,
+    outerR: number,
+    innerR: number,
+    thickness: number,
+    y: number,
+    mat: THREE.Material,
+    castShadow = false
+  ): void {
+    const shape = new THREE.Shape();
+    shape.absarc(0, 0, outerR, 0, Math.PI * 2, false);
+    const hole = new THREE.Path();
+    hole.absarc(0, 0, Math.min(innerR, outerR - 0.15), 0, Math.PI * 2, true);
+    shape.holes.push(hole);
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false, curveSegments: 32 });
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.y = y - thickness * 0.5;
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = castShadow;
+    group.add(mesh);
   }
 
   private buildBeachBoardwalkAndPier(): void {

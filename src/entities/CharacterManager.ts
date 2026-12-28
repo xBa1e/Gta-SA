@@ -410,26 +410,44 @@ export class CharacterManager {
     }
 
     this.push = this.interiors.step(dt, this.playerPos, moveX, moveZ, this.playerGrounded);
+    const elStep = this.interiors.elevatorStep;
     const stride = this.push ? Math.min(1, this.interiors.pushSpeed / Math.max(.01, Math.hypot(this.playerVel.x, this.playerVel.z))) : 1;
     // Inside the flat city the seamless slab already supports the capsule. Testing
     // both it and the coplanar triangle edges causes false autosteps at speed.
     const flat = Math.abs(this.playerPos.x)<195.4 && Math.abs(this.playerPos.z)<195.4;
+    const inCabSupport = Boolean(elStep?.insideCab && (elStep.riding || this.playerVy <= 0));
     this.playerController.computeColliderMovement(this.playerCollider, {
       x: this.playerVel.x * stride * dt,
-      y: this.playerVy * dt,
+      y: inCabSupport ? 0 : this.playerVy * dt,
       z: this.playerVel.z * stride * dt,
     }, undefined, undefined, flat ? this.ignoreUrbanTrimesh : undefined);
     const corrected = this.playerController.computedMovement();
     this.playerGrounded = this.playerController.computedGrounded();
 
     const cur = this.playerBody.translation();
-    const nx = THREE.MathUtils.clamp(cur.x + corrected.x, WORLD_MIN_X + 16, WORLD_MAX_X - 16);
-    const nz = THREE.MathUtils.clamp(cur.z + corrected.z, WORLD_MIN_Z + 16, WORLD_MAX_Z - 16);
+    let nx = THREE.MathUtils.clamp(cur.x + corrected.x, WORLD_MIN_X + 16, WORLD_MAX_X - 16);
+    let nz = THREE.MathUtils.clamp(cur.z + corrected.z, WORLD_MIN_Z + 16, WORLD_MAX_Z - 16);
     const minGroundY = Math.max(WATER_LEVEL - 0.15, getTerrainHeight(nx, nz)) + 0.84;
     let ny = Math.max(minGroundY, cur.y + corrected.y);
-    // Large cuboids can report a few centimetres of contact error. Resolve only
-    // a nearby static support at the feet, never snap a jump or a drop mid-air.
-    if (flat && this.playerVy <= 0) {
+
+    if (inCabSupport && elStep) {
+      // Hold player cleanly at cab floor height (+0.91m) so walking in/out and vertical travel have zero kinematic skin snag!
+      ny = elStep.cabFloorWorldY + 0.91;
+      this.playerVy = 0;
+      this.playerGrounded = true;
+      if (elStep.riding && elStep.clampCenter && elStep.clampYaw !== undefined) {
+        const dx = nx - elStep.clampCenter.x;
+        const dz = nz - elStep.clampCenter.z;
+        const s = Math.sin(elStep.clampYaw);
+        const c = Math.cos(elStep.clampYaw);
+        const lx = THREE.MathUtils.clamp(dx * c - dz * s, -0.78, 0.78);
+        const lz = THREE.MathUtils.clamp(dx * s + dz * c, -0.78, 0.78);
+        nx = elStep.clampCenter.x + lx * c + lz * s;
+        nz = elStep.clampCenter.z - lx * s + lz * c;
+      }
+    } else if (flat && this.playerVy <= 0) {
+      // Large cuboids can report a few centimetres of contact error. Resolve only
+      // a nearby static support at the feet, never snap a jump or a drop mid-air.
       const api = this.physics.rapier;
       this.floorRay ??= new api.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
       const ray = this.floorRay;
