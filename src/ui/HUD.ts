@@ -77,6 +77,11 @@ export class HUD {
   private rpmFillEl = document.getElementById('rpmFill')!;
   private flagNitro = document.getElementById('flagNitro')!;
   private flagDrift = document.getElementById('flagDrift')!;
+  private dmgTextEl = document.getElementById('carDmgText')!;
+  private dmgFrontEl = document.getElementById('dmgZoneFront')!;
+  private dmgRearEl = document.getElementById('dmgZoneRear')!;
+  private dmgLeftEl = document.getElementById('dmgZoneLeft')!;
+  private dmgRightEl = document.getElementById('dmgZoneRight')!;
 
   private interactPrompt = document.getElementById('interactPrompt')!;
   private lockHintEl = document.getElementById('lockHint')!;
@@ -276,6 +281,35 @@ export class HUD {
       this.flagNitro.classList.toggle('hot', nitroOn);
       this.flagDrift.classList.toggle('hot', activeCar.isDrifting);
 
+      // Update live 4-Zone Vehicle Damage Schematic & Status Pill!
+      const stageLabels: Record<string, string> = {
+        pristine: '车体完好',
+        scratched: '轻微擦挂',
+        damaged: '钣金变形',
+        smoking: '引擎冒烟',
+        burning: '引擎起火！',
+        wrecked: '车辆报废',
+      };
+      const hpPct = Math.round(activeCar.hp);
+      const st = activeCar.damage.stage;
+      this.dmgTextEl.textContent = `${stageLabels[st] ?? '完好'} ${hpPct}%`;
+      this.dmgTextEl.dataset.stage = st;
+
+      const applyZone = (el: HTMLElement, val: number) => {
+        el.dataset.lvl = val > 0.65 ? 'crit' : val > 0.25 ? 'warn' : 'ok';
+      };
+      applyZone(this.dmgFrontEl, activeCar.damage.zones.front);
+      applyZone(this.dmgRearEl, activeCar.damage.zones.rear);
+      applyZone(this.dmgLeftEl, activeCar.damage.zones.left);
+      applyZone(this.dmgRightEl, activeCar.damage.zones.right);
+
+      this.barSub.style.background =
+        hpPct < 25
+          ? 'linear-gradient(90deg, #ef4444, #f97316)'
+          : hpPct < 55
+            ? 'linear-gradient(90deg, #f59e0b, #fde047)'
+            : 'linear-gradient(90deg, #38bdf8, #38f7d9)';
+
       this.btnEnter.innerHTML = '<kbd>E</kbd> 下车';
       this.btnFlip.hidden = false;
       if (activeCar.flippedTimer >= 1.2) {
@@ -310,6 +344,7 @@ export class HUD {
       }
       this.barHp.style.width = `${Math.max(0, playerHp)}%`;
       this.barSub.style.width = `${Math.max(0, playerStamina)}%`;
+      this.barSub.style.background = 'linear-gradient(90deg, #38bdf8, #38f7d9)';
     }
 
     if (activeCar && activeCar.airTime > 0.3) {

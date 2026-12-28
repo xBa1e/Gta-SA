@@ -54,6 +54,36 @@ export interface WheelRig {
   isLeft: boolean;
 }
 
+export type DamageStage = 'pristine' | 'scratched' | 'damaged' | 'smoking' | 'burning' | 'wrecked';
+
+export interface VehicleDamageZones {
+  front: number;
+  rear: number;
+  left: number;
+  right: number;
+}
+
+export interface DeformableMeshTarget {
+  mesh: THREE.Mesh;
+  origPos: Float32Array;
+  origNorm: Float32Array;
+  invToChassis: THREE.Matrix4;
+  toChassis: THREE.Matrix4;
+}
+
+export interface VehicleDamageState {
+  zones: VehicleDamageZones;
+  stage: DamageStage;
+  headlightsBroken: boolean;
+  taillightsBroken: boolean;
+  windshieldCracked: boolean;
+  bumperDetached: boolean;
+  dentCount: number;
+  smokeAcc: number;
+  wreckNotified: boolean;
+  fireNotified: boolean;
+}
+
 export interface VehicleInstance {
   id: number;
   spec: VehicleSpec;
@@ -63,6 +93,9 @@ export interface VehicleInstance {
   controller: RAPIER.DynamicRayCastVehicleController;
   wheels: WheelRig[];
   tailMaterials: THREE.MeshStandardMaterial[];
+  headlightMaterials: THREE.MeshStandardMaterial[];
+  glassMaterials: THREE.MeshPhysicalMaterial[];
+  deformTargets: DeformableMeshTarget[];
   headlightMeshes: THREE.Mesh[];
   sirenBar?: {
     redLight: THREE.PointLight;
@@ -74,6 +107,9 @@ export interface VehicleInstance {
   paintColor: number;
   hp: number;
   maxHp: number;
+  damage: VehicleDamageState;
+  prevPos: THREE.Vector3;
+  prevQuat: THREE.Quaternion;
   isPlayerControlled: boolean;
   isAI: boolean;
   isPoliceChaser: boolean;

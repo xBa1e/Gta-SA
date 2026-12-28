@@ -63,11 +63,15 @@ class VicePalmasGame {
   private camYaw = 0;
   private camPitch = 0.22;
   private camZoom = 1.0;
+  private camDistSmooth = 8.8;
+  private camHeightSmooth = 2.6;
   private camPos = new THREE.Vector3(36, 5, 32);
   private camLook = new THREE.Vector3(36, 1.5, 20);
   private camShake = 0;
   private lastMouseMoveTime = -10;
   private bootOrbitAngle = 0;
+  private physicsAcc = 0;
+  private readonly FIXED_DT = 1 / 60;
 
   // Input state
   private keys = new Set<string>();
@@ -174,16 +178,13 @@ class VicePalmasGame {
 
     // Settle all parked vehicles & destructible props cleanly before gameplay starts
     for (let i = 0; i < 36; i++) {
-      this.physics.step(1 / 60);
+      this.vehicleMgr.stepPhysics(this.FIXED_DT, null, this.emptyControls(), this.charMgr.playerPos, 0);
+      this.physics.step(this.FIXED_DT);
     }
-    this.vehicleMgr.updatePhysicsAndVisuals(
-      1 / 60,
-      null,
-      this.emptyControls(),
-      this.charMgr.playerPos,
-      0,
-      { onImpact: () => {}, onStuntLanded: () => {} }
-    );
+    for (const v of this.vehicleMgr.vehicles) {
+      this.vehicleMgr.snapInterpolation(v);
+    }
+    this.vehicleMgr.syncVisuals(1, this.FIXED_DT, null, this.emptyControls(), this.charMgr.playerPos);
     for (const p of this.city.destructibles) {
       const tr = p.body.translation();
       const rot = p.body.rotation();
@@ -396,6 +397,7 @@ class VicePalmasGame {
       this.activeCar.chassisBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
       const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), viewYaw + Math.PI);
       this.activeCar.chassisBody.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+      this.vehicleMgr.snapInterpolation(this.activeCar);
     } else {
       this.charMgr.teleportPlayer(new THREE.Vector3(x, gy + 1.25, z), viewYaw + Math.PI);
     }
@@ -805,35 +807,70 @@ class VicePalmasGame {
   private stepSimulation(dt: number): void {
     const controls = this.readControls();
 
-    this.vehicleMgr.updatePhysicsAndVisuals(
-      dt,
-      this.activeCar,
-      controls,
-      this.charMgr.playerPos,
-      this.sandbox.wantedLevel,
-      {
-        onImpact: (_car, deltaV) => {
-          this.audio.playImpact(deltaV);
-          this.camShake = Math.min(0.65, this.camShake + deltaV * 0.028);
-          if (deltaV > 14) {
-            this.hud.flashDamage();
-            this.sandbox.addHeat(12);
-          }
-        },
-        onStuntLanded: (car, airTime, distance, flips) => {
-          this.sandbox.onStuntLanded(car, airTime, distance, flips);
-        },
-      }
-    );
+    const vehicleCallbacks = {
+      onImpact: (
+        car: VehicleInstance,
+        deltaV: number,
+        _pt: THREE.Vector3,
+        report: import('./entities/VehicleDamage').DamageReport
+      ) => {
+        this.audio.playImpact(deltaV);
+        this.camShake = Math.min(0.45, this.camShake + deltaV * 0.018);
+        if (deltaV > 13) {
+          this.hud.flashDamage();
+          this.sandbox.addHeat(10);
+        }
+        if (report.newlyWrecked) {
+          this.hud.showBanner({
+            title: '车辆报废！',
+            subtitle: `${car.spec.displayName} 引擎彻底损毁 · 按 E 下车或按 V 召唤新车`,
+            accent: '#f43f5e',
+          });
+        } else if (report.newlyBurning) {
+          this.hud.showBanner({
+            title: '⚠ 引擎起火！',
+            subtitle: '车损严重 · 立即前往 Pay \'n\' Spray 修车或按 E 跳车',
+            accent: '#ff6b2b',
+          });
+        } else if (report.partLabel) {
+          this.hud.showBanner({
+            title: `车损部位：${report.partLabel}`,
+            subtitle: `车身完整度 ${Math.round(car.hp)}% · 前往 Pay 'n' Spray 可免费修复`,
+            accent: '#fbbf24',
+          });
+        }
+      },
+      onStuntLanded: (car: VehicleInstance, airTime: number, distance: number, flips: number) => {
+        this.sandbox.onStuntLanded(car, airTime, distance, flips);
+      },
+    };
 
-    this.physics.step(dt);
+    // Fixed 60Hz Rapier3D physics accumulator (max 3 substeps/frame) -> rock-solid high-speed stability!
+    this.physicsAcc = Math.min(this.FIXED_DT * 3, this.physicsAcc + dt);
+    while (this.physicsAcc >= this.FIXED_DT) {
+      this.vehicleMgr.stepPhysics(
+        this.FIXED_DT,
+        this.activeCar,
+        controls,
+        this.charMgr.playerPos,
+        this.sandbox.wantedLevel
+      );
+      this.physics.step(this.FIXED_DT);
+      this.vehicleMgr.postPhysicsStep(this.activeCar, vehicleCallbacks);
+      this.physicsAcc -= this.FIXED_DT;
+    }
+
+    // Smooth visual interpolation between previous and current fixed physics poses (ZERO high-speed jitter!)
+    const alpha = THREE.MathUtils.clamp(this.physicsAcc / this.FIXED_DT, 0, 1);
+    this.vehicleMgr.syncVisuals(alpha, dt, this.activeCar, controls, this.charMgr.playerPos);
 
     if (this.activeCar) {
-      const tr = this.activeCar.chassisBody.translation();
-      this.charMgr.playerPos.set(tr.x, tr.y, tr.z);
-      this.charMgr.playerHeading = this.getCarYaw(this.activeCar);
+      // Anchor playerPos & heading to the EXACT interpolated car.root transform!
+      this.charMgr.playerPos.copy(this.activeCar.root.position);
+      const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(this.activeCar.root.quaternion);
+      this.charMgr.playerHeading = Math.atan2(fwd.x, fwd.z);
       this.audio.updateVehicleAudio(
-        true,
+        this.activeCar.hp > 0,
         this.activeCar.currentSpeedKmh,
         controls.forward,
         this.activeCar.spec.enginePitchBase,
@@ -881,15 +918,19 @@ class VicePalmasGame {
 
     this.updateCamera(dt, controls.nitro);
 
-    let carLightTransform: { pos: THREE.Vector3; forward: THREE.Vector3; right: THREE.Vector3 } | null = null;
+    let carLightTransform: {
+      pos: THREE.Vector3;
+      forward: THREE.Vector3;
+      right: THREE.Vector3;
+      headlightsBroken?: boolean;
+    } | null = null;
     if (this.activeCar) {
-      const tr = this.activeCar.chassisBody.translation();
-      const rot = this.activeCar.chassisBody.rotation();
-      const q = new THREE.Quaternion(rot.x, rot.y, rot.z, rot.w);
+      const q = this.activeCar.root.quaternion;
       carLightTransform = {
-        pos: new THREE.Vector3(tr.x, tr.y, tr.z),
+        pos: this.activeCar.root.position.clone(),
         forward: new THREE.Vector3(0, 0, 1).applyQuaternion(q),
         right: new THREE.Vector3(1, 0, 0).applyQuaternion(q),
+        headlightsBroken: this.activeCar.damage.headlightsBroken,
       };
     }
     this.city.updateAtmosphere(dt, this.charMgr.playerPos, this.camera.position, carLightTransform);
@@ -927,13 +968,12 @@ class VicePalmasGame {
     this.camera.updateProjectionMatrix();
 
     if (this.activeCar && this.cameraMode === 'hood') {
-      const tr = this.activeCar.chassisBody.translation();
-      const rot = this.activeCar.chassisBody.rotation();
-      const q = new THREE.Quaternion(rot.x, rot.y, rot.z, rot.w);
+      const pos = this.activeCar.root.position;
+      const q = this.activeCar.root.quaternion;
       const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
       const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
       this.camera.position
-        .set(tr.x, tr.y, tr.z)
+        .copy(pos)
         .addScaledVector(fwd, 0.55)
         .addScaledVector(up, 1.05);
       this.camera.lookAt(
@@ -947,35 +987,49 @@ class VicePalmasGame {
 
     // Only auto-align behind moving car if the player hasn't moved the mouse recently
     if (this.activeCar && this.cameraMode !== 'orbit' && speedKmh > 6 && nowS - this.lastMouseMoveTime > 2.2) {
-      const carYaw = this.getCarYaw(this.activeCar);
+      const carYaw = this.charMgr.playerHeading;
       const followYaw = this.activeCar.currentSpeedKmh < -8 ? carYaw : carYaw + Math.PI;
-      this.camYaw = angLerp(this.camYaw, followYaw, 1 - Math.exp(-dt * 2.4));
+      this.camYaw = angLerp(this.camYaw, followYaw, 1 - Math.exp(-dt * 2.8));
     }
 
-    const baseDist = this.activeCar
-      ? this.cameraMode === 'chase_close'
-        ? 6.4
-        : 8.8 + speedKmh * 0.015
-      : 4.6;
-    const dist = baseDist * this.camZoom;
+    const targetDist =
+      (this.activeCar
+        ? this.cameraMode === 'chase_close'
+          ? 6.4
+          : 8.6 + Math.min(2.4, speedKmh * 0.011)
+        : 4.6) * this.camZoom;
+    this.camDistSmooth += (targetDist - this.camDistSmooth) * (1 - Math.exp(-dt * 7));
+
     const cp = Math.cos(this.camPitch);
     const sp = Math.sin(this.camPitch);
+    const targetHeightOffset = sp * this.camDistSmooth + (this.activeCar ? 0.62 : 0.32);
+    this.camHeightSmooth += (targetHeightOffset - this.camHeightSmooth) * (1 - Math.exp(-dt * 12));
 
     const desiredPos = new THREE.Vector3(
-      focus.x + Math.sin(this.camYaw) * cp * dist,
-      focus.y + sp * dist + (this.activeCar ? 0.62 : 0.32),
-      focus.z + Math.cos(this.camYaw) * cp * dist
+      focus.x + Math.sin(this.camYaw) * cp * this.camDistSmooth,
+      focus.y + this.camHeightSmooth,
+      focus.z + Math.cos(this.camYaw) * cp * this.camDistSmooth
     );
     const camGround = getSurfaceHeight(desiredPos.x, desiredPos.z);
     desiredPos.y = Math.max(camGround + 1.1, desiredPos.y);
 
-    const smooth = 1 - Math.exp(-dt * 11);
-    this.camPos.lerp(desiredPos, smooth);
-    this.camLook.lerp(focus, 1 - Math.exp(-dt * 14));
+    if (this.activeCar) {
+      // Lock chase camera X/Z directly to the interpolated vehicle offset so high-speed driving
+      // at 250 km/h NEVER rubber-bands or twitches, while smoothing vertical bump absorption!
+      this.camPos.x = desiredPos.x;
+      this.camPos.z = desiredPos.z;
+      this.camPos.y += (desiredPos.y - this.camPos.y) * (1 - Math.exp(-dt * 16));
+      this.camLook.copy(focus);
+    } else {
+      const smooth = 1 - Math.exp(-dt * 12);
+      this.camPos.lerp(desiredPos, smooth);
+      this.camLook.lerp(focus, 1 - Math.exp(-dt * 15));
+    }
 
-    this.camShake = Math.max(0, this.camShake - dt * 1.9);
-    const sx = (Math.random() - 0.5) * this.camShake;
-    const sy = (Math.random() - 0.5) * this.camShake;
+    this.camShake = Math.max(0, this.camShake - dt * 2.2);
+    const shakePhase = nowS * 48;
+    const sx = Math.sin(shakePhase) * this.camShake * 0.45;
+    const sy = Math.cos(shakePhase * 1.3) * this.camShake * 0.35;
 
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
     this.camera.lookAt(this.camLook);
@@ -1054,6 +1108,7 @@ class VicePalmasGame {
           this.activeCar.chassisBody.setTranslation({ x, y: gy + 1.15, z }, true);
           this.activeCar.chassisBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
           this.activeCar.chassisBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          this.vehicleMgr.snapInterpolation(this.activeCar);
         } else {
           this.charMgr.teleportPlayer(new THREE.Vector3(x, gy + 1.15, z), (camYaw ?? 0) + Math.PI);
         }
