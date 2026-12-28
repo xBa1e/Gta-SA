@@ -15,6 +15,9 @@ export class SoundEngine {
   private hornGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
+  private rainGain: GainNode | null = null;
+  private weatherGain: GainNode | null = null;
+  private lastRain = 0;
   public muted = false;
   private stepAcc = 0;
 
@@ -37,6 +40,20 @@ export class SoundEngine {
       this.noiseBuffer = this.ctx.createBuffer(1, sampleRate * 2, sampleRate);
       const data = this.noiseBuffer.getChannelData(0);
       for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+
+      // One continuous filtered noise bed shares the existing mute and volume controls.
+      this.weatherGain = this.ctx.createGain();
+      this.weatherGain.connect(this.masterGain);
+      this.rainGain = this.ctx.createGain();
+      this.rainGain.gain.value = 0;
+      const rain = this.ctx.createBufferSource();
+      rain.buffer = this.noiseBuffer;
+      rain.loop = true;
+      const rainFilter = this.ctx.createBiquadFilter();
+      rainFilter.type = 'lowpass';
+      rainFilter.frequency.value = 3200;
+      rain.connect(rainFilter).connect(this.rainGain).connect(this.weatherGain);
+      rain.start();
 
       // Engine synth (dual oscillators -> lowpass -> gain)
       this.engineOsc1 = this.ctx.createOscillator();
@@ -108,6 +125,35 @@ export class SoundEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(m ? 0 : 0.36, this.ctx.currentTime, 0.04);
     }
+  }
+
+  public pauseWeather(paused: boolean): void {
+    if (!this.ctx || !this.weatherGain) return;
+    this.weatherGain.gain.setTargetAtTime(paused ? 0 : 1, this.ctx.currentTime, .035);
+  }
+
+  public updateWeather(rain: number, thunder: boolean): void {
+    if (!this.ctx || !this.weatherGain || !this.rainGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (Math.abs(rain - this.lastRain) > .01 || (rain === 0 && this.lastRain !== 0)) {
+      this.rainGain.gain.setTargetAtTime(.21 * rain, now, .14);
+      this.lastRain = rain;
+    }
+    if (!thunder) return;
+    const source = this.ctx.createBufferSource();
+    source.buffer = this.noiseBuffer;
+    source.playbackRate.value = .55;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(480, now);
+    filter.frequency.exponentialRampToValueAtTime(76, now + 2.9);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(.95, now + .09);
+    gain.gain.exponentialRampToValueAtTime(.002, now + 3.2);
+    source.connect(filter).connect(gain).connect(this.weatherGain);
+    source.start(now);
+    source.stop(now + 3.3);
   }
 
   public updateVehicleAudio(

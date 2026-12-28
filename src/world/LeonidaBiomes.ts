@@ -44,6 +44,7 @@ export interface LeonidaBiomesContext {
   neonLights: THREE.PointLight[];
   footprints: BuildingFootprint[];
   stuntRamps: StuntRampInfo[];
+  wetAsphalt: (material: THREE.MeshStandardMaterial) => THREE.MeshStandardMaterial;
   addPalmTree: (x: number, z: number, yOverride?: number) => void;
   addStuntRamp: (
     name: string,
@@ -86,7 +87,7 @@ export class LeonidaBiomesBuilder {
     const { scene, physics, neonMaterials } = this.ctx;
 
     const concreteMat = new THREE.MeshStandardMaterial({ color: 0xb9b4aa, roughness: 0.82 });
-    const asphaltMat = new THREE.MeshStandardMaterial({ color: 0x2a2d35, roughness: 0.78, metalness: 0.05 });
+    const asphaltMat = this.ctx.wetAsphalt(new THREE.MeshStandardMaterial({ color: 0x2a2d35, roughness: 0.78, metalness: 0.05 }));
     const railMat = new THREE.MeshStandardMaterial({ color: 0xd8d5ce, roughness: 0.65, metalness: 0.25 });
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x2f3542, roughness: 0.45, metalness: 0.78 });
     const bulbMat = new THREE.MeshStandardMaterial({
@@ -1062,7 +1063,7 @@ export class LeonidaBiomesBuilder {
     const { scene, renderer, physics, neonMaterials, footprints, addPalmTree, addStuntRamp } = this.ctx;
 
     const concreteMat = new THREE.MeshStandardMaterial({ color: 0x6b7078, roughness: 0.88 });
-    const asphaltMat = new THREE.MeshStandardMaterial({ color: 0x2a2d35, roughness: 0.82 });
+    const asphaltMat = this.ctx.wetAsphalt(new THREE.MeshStandardMaterial({ color: 0x2a2d35, roughness: 0.82 }));
 
     // South extension roads connecting Vice City avenues cleanly into Port Gellhorn Waterfront!
     for (const rx of [-108, -36, 36, 108]) {

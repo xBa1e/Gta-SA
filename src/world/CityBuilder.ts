@@ -35,6 +35,8 @@ import {
   queryMountainRoad,
 } from './TerrainHeight';
 import { LeonidaBiomesBuilder } from './LeonidaBiomes';
+import { WeatherCycle } from './WeatherCycle';
+import { StormEffects } from './StormEffects';
 
 export const ROAD_COORDS = [-180, -108, -36, 36, 108, 180];
 export const BLOCK_SIZE = 72;
@@ -64,6 +66,8 @@ export const LANDMARKS: LandmarkStop[] = [
 ];
 
 export class CityBuilder {
+  readonly weather = new WeatherCycle();
+  storm!: StormEffects;
   public footprints: BuildingFootprint[] = [];
   public destructibles: DestructibleProp[] = [];
   public stuntRamps: StuntRampInfo[] = [];
@@ -125,6 +129,8 @@ export class CityBuilder {
   }
 
   public build(): void {
+    this.storm = new StormEffects(this.scene);
+    Object.assign(this.roadShaderUniforms, this.storm.uniforms);
     this.setupAtmosphere();
     this.prepareFoliageAssets();
     this.buildMultiBiomeTerrainAndRoads();
@@ -147,6 +153,7 @@ export class CityBuilder {
       neonLights: this.neonLights,
       footprints: this.footprints,
       stuntRamps: this.stuntRamps,
+      wetAsphalt: (material) => this.enhanceWetNeonRoadMaterial(material),
       addPalmTree: (x, z, yOverride) => this.addRealisticPalmTree(x, z, yOverride),
       addStuntRamp: (name, x, z, w, l, h, yaw, baseY) => this.addStuntRamp(name, x, z, w, l, h, yaw, baseY),
     });
@@ -196,6 +203,7 @@ export class CityBuilder {
     const skylineTex = createSkylinePanoramaTexture();
 
     this.skyUniforms = {
+      ...this.storm.uniforms,
       uTopColor: { value: new THREE.Color(0x283270) },
       uMidColor: { value: new THREE.Color(0xd86688) },
       uHorizonColor: { value: new THREE.Color(0xffac72) },
@@ -219,6 +227,7 @@ export class CityBuilder {
         void main() {
           vDir = position;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          gl_Position.z = gl_Position.w;
         }
       `,
       fragmentShader: `
@@ -233,6 +242,9 @@ export class CityBuilder {
         uniform float uTime;
         uniform sampler2D uClouds;
         uniform sampler2D uSkyline;
+        uniform float uStorm, uFlash;
+        uniform sampler2D uBolt;
+        uniform vec2 uBoltDir;
 
         float hash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -250,7 +262,7 @@ export class CityBuilder {
 
           // Warm tropical sunset atmospheric scattering halo
           float sunsetBloom = pow(sunDot, 7.5) * (0.45 * uSunIntensity + 0.55 * uSunset);
-          col += vec3(1.0, 0.44, 0.24) * sunsetBloom;
+          col += vec3(1.0, 0.44, 0.24) * sunsetBloom * (1. - uStorm);
 
           // Billowing multi-octave Florida cumulus clouds (matching Vice_City_01 / Leonida_Keys_01 / SQUALO_01!)
           if (d.y > 0.012) {
@@ -270,18 +282,33 @@ export class CityBuilder {
             float rim = (1.0 - smoothstep(0.45, 0.63, n)) * pow(sunDot, 4.0);
             cloudCol += vec3(1.0, 0.64, 0.34) * rim * (0.72 * uSunset + 0.45 * uSunIntensity);
 
+            vec3 cloudBank = mix(vec3(.012,.018,.047), vec3(.21,.29,.39), uSunIntensity);
+            cloudBank *= .48 + smoothstep(.28,.76,n)*.92;
+            cloudCol = mix(cloudCol, cloudBank, uStorm);
+            cover = mix(cover, smoothstep(.012,.16,h)*(.64+.35*smoothstep(.27,.55,n)),uStorm);
             col = mix(col, cloudCol, cover * 0.88);
 
             // Crisp solar disc attenuated gently by clouds
-            col += vec3(1.0, 0.68, 0.34) * pow(sunDot, 110.0) * (1.0 - cover * 0.65) * uSunIntensity;
-            col += vec3(1.75, 1.32, 0.88) * smoothstep(0.9988, 0.9994, sunDot) * (1.0 - cover * 0.55) * uSunIntensity;
+            col += vec3(1.0, 0.68, 0.34) * pow(sunDot, 110.0) * (1.0 - cover * 0.65) * uSunIntensity * (1. - uStorm);
+            col += vec3(1.75, 1.32, 0.88) * smoothstep(0.9988, 0.9994, sunDot) * (1.0 - cover * 0.55) * uSunIntensity * (1. - uStorm);
           }
 
           // Clear coastal night stars
           if (uNight > 0.18 && d.y > 0.1) {
             vec2 starUv = floor(d.xz / (d.y + 0.1) * 185.0);
             float st = step(0.9969, hash(starUv));
-            col += vec3(0.84, 0.92, 1.0) * st * uNight * smoothstep(0.1, 0.4, d.y);
+            col += vec3(0.84, 0.92, 1.0) * st * uNight * smoothstep(0.1, 0.4, d.y) * (1.-uStorm);
+          }
+
+          if (uFlash > 0. && d.y > 0.) {
+            float alignment = max(0., dot(d.xz, uBoltDir));
+            float side = dot(d.xz, vec2(uBoltDir.y,-uBoltDir.x));
+            vec2 uv = vec2(.5 + side * 3.2, (d.y-.035)*2.05);
+            float arc = 0.;
+            if (alignment>.7 && abs(uv.x-.5)<.5 && abs(uv.y-.5)<.5) {
+              arc = texture2D(uBolt, uv).a * smoothstep(0.,.12,uv.y)*(1.-smoothstep(.81,1.,uv.y));
+            }
+            col += vec3(.56,.71,1.) * uFlash * (.13+.58*pow(alignment,9.)+arc*3.);
           }
 
           // 360° Distant Bayfront Skyline with warm office windows & electric cyan/emerald rooftop crowns!
@@ -304,7 +331,8 @@ export class CityBuilder {
       `,
     });
     this.skyMesh = new THREE.Mesh(skyGeo, skyMat);
-    this.skyMesh.renderOrder = -100;
+    // Draw behind opaque geometry; depth testing skips hidden sky fragments.
+    this.skyMesh.renderOrder = 100;
     this.scene.add(this.skyMesh);
   }
 
@@ -548,7 +576,11 @@ export class CityBuilder {
           '#include <worldpos_vertex>',
           `
           #include <worldpos_vertex>
-          vStreetPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vec4 roadVertex = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            roadVertex = instanceMatrix * roadVertex;
+          #endif
+          vStreetPos = (modelMatrix * roadVertex).xyz;
           `
         );
       shader.fragmentShader =
@@ -559,6 +591,7 @@ export class CityBuilder {
         uniform float uDaylight;
         uniform float uNight;
         uniform float uSunset;
+        uniform float uWetness, uRain, uStorm, uFlash, uWeatherTime;
         float streetHash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
         }
@@ -574,25 +607,35 @@ export class CityBuilder {
         }
         ` +
         shader.fragmentShader.replace(
-          '#include <dithering_fragment>',
+          '#include <roughnessmap_fragment>',
+          `
+          #include <roughnessmap_fragment>
+          float wNoise = streetNoise(vStreetPos.xz * 0.075) * 0.62 + streetNoise(vStreetPos.xz * 0.21 + 3.1) * 0.38;
+          // Puddles retreat to depressions first. Keep road paint legible at full saturation.
+          float puddle = smoothstep(.64, .86, wNoise + .32*uWetness) * uWetness;
+          float wet = .35*uWetness + .65*puddle;
+          diffuseColor.rgb *= 1. - wet * .33;
+          roughnessFactor = mix(roughnessFactor, .15, wet * .88);
+          `
+        ).replace(
+          '#include <opaque_fragment>',
           `
           vec3 vDir = normalize(cameraPosition - vStreetPos);
-          float fresnel = pow(1.0 - max(vDir.y, 0.0), 3.4);
-          // Organic damp-asphalt wetness mask (smooth multi-scale noise, stronger at night/dusk)
-          float wNoise = streetNoise(vStreetPos.xz * 0.075) * 0.62 + streetNoise(vStreetPos.xz * 0.21 + 3.1) * 0.38;
-          float wet = smoothstep(0.42, 0.72, wNoise);
-          float sheen = mix(0.28, 1.0, wet);
+          float fresnel = pow(1.0 - clamp(vDir.y,0.,1.), 3.4);
+          float sheen = .06 + smoothstep(.42,.72,wNoise)*.09 + wet*.95;
 
           // Grazing sky reflection & directional golden sunset specular streak
           float sunSpec = pow(max(dot(reflect(-vDir, vec3(0.0, 1.0, 0.0)), normalize(uSunDir)), 0.0), 46.0);
-          vec3 roadGlow = uSkyHorizon * (fresnel * 0.24 * sheen + sunSpec * (0.48 * uDaylight + 0.72 * uSunset) * sheen);
+          vec3 roadGlow = uSkyHorizon * sheen * (fresnel*.39 + sunSpec * (.48*uDaylight + .72*uSunset)*(1.-uStorm));
+          roadGlow += vec3(.44,.61,.98) * uFlash * sheen * (.06+.39*fresnel);
 
           // Saturated GTA 6 Ocean Drive & Downtown neon reflections bleeding on wet asphalt at twilight/night!
-          vec2 cell = mod(vStreetPos.xz + 36.0, 72.0) - 36.0;
+          vec2 cell = mod(vStreetPos.xz, 72.0) - 36.0;
           vec2 side = abs(cell);
           float curbProx = smoothstep(0.8, 7.6, min(side.x, side.y));
           float along = side.x > side.y ? vStreetPos.x : vStreetPos.z;
-          float bandIdx = sin(floor((along + 8.0) / 18.0) * 6.7 + floor(vStreetPos.x * 0.03) * 2.3);
+          float lateral = side.x > side.y ? cell.y : cell.x;
+          float bandIdx = sin(floor((along+8.)/18.)*6.7 + sign(lateral)*2.3);
           vec3 neonPink = vec3(1.0, 0.14, 0.56);
           vec3 neonCyan = vec3(0.05, 0.88, 0.96);
           vec3 neonAmber = vec3(1.0, 0.66, 0.16);
@@ -600,12 +643,24 @@ export class CityBuilder {
           neonCol = mix(neonCol, neonAmber, smoothstep(0.65, 0.95, sin(along * 0.13 + 1.2)));
 
           float oceanBoost = smoothstep(50.0, 130.0, vStreetPos.x) * 0.55 + 0.55;
-          float neonStrength = clamp(uNight * 0.88 + uSunset * 0.42, 0.0, 1.0);
-          float rippleStreak = 0.62 + 0.38 * sin(along * 1.15 + wNoise * 6.0);
-          roadGlow += neonCol * neonStrength * curbProx * (0.28 + 0.72 * wet) * (0.35 + 0.65 * fresnel) * rippleStreak * oceanBoost * 0.55;
-
-          gl_FragColor.rgb += roadGlow;
-          #include <dithering_fragment>
+          float neonStrength = clamp(uNight * .97 + uSunset * .56 + uStorm*.25, 0., 1.);
+          float streak = .6 + .4 * sin(along*1.15 + wNoise*6.);
+          if (uWetness > .005) {
+            float warp = streetNoise(vec2(lateral*4.,along*18.))-.5;
+            float band = abs(fract((lateral + warp*.72 + sin(along*.34)*.31)/3.4)-.5);
+            streak += puddle * (1.-smoothstep(.015,.19,band)) * (1.2+warp);
+          }
+          roadGlow += neonCol * neonStrength * (.14+.86*curbProx) * sheen * (.24+.76*fresnel) * streak * oceanBoost;
+          if (uRain > .02 && wet > .07 && vDir.y > .07) {
+            vec2 q = mat2(.8, .6, -.6, .8) * vStreetPos.xz * 2.7;
+            float seed = streetHash(floor(q));
+            float age = fract(uWeatherTime*(1.2+seed*.8)+seed*30.)*1.65;
+            float radius = length(fract(q)-.24-vec2(seed,fract(seed*141.))*.52);
+            float ripple = 1.-smoothstep(.008,.057,abs(radius-age*(.17+.08*seed)));
+            roadGlow += vec3(.21,.32,.45)*ripple*max(0.,1.-age)*uRain*wet*smoothstep(.07,.32,vDir.y);
+          }
+          outgoingLight += roadGlow;
+          #include <opaque_fragment>
           `
         );
     };
@@ -1839,7 +1894,7 @@ export class CityBuilder {
     const deckY = 6.2;
     const deckLen = 96;
     const deckW = 14;
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(deckLen, 0.9, deckW), concreteMat);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(deckLen, 0.9, deckW), this.enhanceWetNeonRoadMaterial(concreteMat.clone()));
     deck.position.set(-36, deckY, -108);
     deck.castShadow = deck.receiveShadow = true;
     this.scene.add(deck);
@@ -2377,6 +2432,8 @@ export class CityBuilder {
     camPos: THREE.Vector3,
     activeCarTransform: { pos: THREE.Vector3; forward: THREE.Vector3; right: THREE.Vector3 } | null
   ): void {
+    this.storm.update(this.weather, camPos, focusPos);
+    const { cloud, flash, rain } = this.weather;
     if (this.autoCycleTime) {
       this.hour = (this.hour + dt * 0.025) % 24;
     }
@@ -2415,6 +2472,11 @@ export class CityBuilder {
     blendColor(this.skyUniforms.uTopColor.value, 0x071024, 0x2674bc, 0x3b3374);
     blendColor(this.skyUniforms.uMidColor.value, 0x101c34, 0x72bce8, 0xb85c8c);
     blendColor(this.skyUniforms.uHorizonColor.value, 0x132238, 0xcbe9fa, 0xff9e68);
+    this.skyUniforms.uTopColor.value.lerp(cTmp.setHex(0x24375b), cloud * .89);
+    this.skyUniforms.uMidColor.value.lerp(cTmp.setHex(0x425473), cloud * .86);
+    this.skyUniforms.uHorizonColor.value.lerp(
+      cTmp.setHex(0x263955).multiplyScalar(1 + day*3.6), cloud*.84
+    );
 
     // Sync wet neon road shader uniforms
     this.roadShaderUniforms.uSunDir.value.copy(sunDir);
@@ -2425,20 +2487,23 @@ export class CityBuilder {
 
     const fog = this.scene.fog as THREE.FogExp2;
     fog.color.copy(this.skyUniforms.uHorizonColor.value);
-    fog.density = THREE.MathUtils.lerp(0.00125, 0.00235, this.nightFactor);
+    fog.density = THREE.MathUtils.lerp(0.00125, 0.00235, this.nightFactor) + rain*.0055;
+    fog.color.lerp(cTmp.setHex(0xb8cfff), flash*.24);
 
-    this.hemiLight.intensity = 0.52 + day * 0.92;
+    this.hemiLight.intensity = .52 + day*.92 + flash*1.5;
     blendColor(this.hemiLight.color, 0x5c7ec8, 0xe8f6ff, 0xffccb8);
+    this.hemiLight.color.lerp(cTmp.setHex(0xb4cafa), cloud*.62);
     this.hemiLight.groundColor.setHex(this.nightFactor > 0.5 ? 0x1b223a : 0x625658);
 
-    this.sunLight.intensity = 0.28 + day * 2.85;
+    this.sunLight.intensity = (.28 + day*2.85) * (1.-cloud*.8) + flash*1.35;
     blendColor(this.sunLight.color, 0x769cf0, 0xfff5e0, 0xff9c58);
+    this.sunLight.color.lerp(cTmp.setHex(0xbcd5ff), cloud*.84);
     this.sunLight.target.position.set(Math.round(focusPos.x), Math.round(focusPos.y), Math.round(focusPos.z));
     this.sunLight.position.copy(sunDir).multiplyScalar(155);
     this.sunLight.position.y = Math.max(42, this.sunLight.position.y);
     this.sunLight.position.add(this.sunLight.target.position);
 
-    this.scene.environmentIntensity = 0.45 + day * 0.78;
+    this.scene.environmentIntensity = (.45 + day*.78) * (1-cloud*.36) + flash*.38;
 
     const emis = 0.14 + this.nightFactor * 1.55 + sunset * 0.65;
     for (const mat of this.emissiveFacades) mat.emissiveIntensity = emis;
@@ -2468,8 +2533,8 @@ export class CityBuilder {
       this.trafficRedMat.color.setHex(greenPhase ? 0xff2a3a : 0x22ff88);
     }
 
-    const hlOn = !!activeCarTransform && (this.nightFactor > 0.18 || sunset > 0.35);
-    const hlIntensity = hlOn ? 52 * Math.max(this.nightFactor, sunset * 0.48) : 0;
+    const hlOn = !!activeCarTransform && (this.nightFactor > 0.18 || sunset > 0.35 || rain > .12);
+    const hlIntensity = hlOn ? 52 * Math.max(this.nightFactor, sunset * 0.48, rain*.86) : 0;
     this.headlightLeft.intensity = hlIntensity;
     this.headlightRight.intensity = hlIntensity;
     if (hlOn && activeCarTransform) {

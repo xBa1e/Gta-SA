@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
   <meta name="theme-color" content="#080d16" />
+  <link rel="icon" href="./palmas.svg" type="image/svg+xml" />
   <title>VICE PALMAS · GTA VI Open World 3D</title>
 </head>
 <body>
@@ -19,6 +20,9 @@
       <div id="cashRow">
         <span id="cash">$2,500</span>
         <span id="clock">17:39</span>
+        <button id="weatherBadge" title="切换天气（Y）" aria-label="切换天气">
+          <kbd>Y</kbd> <span id="weatherLabel">晴天</span>
+        </button>
       </div>
       <div id="starsRow" aria-label="通缉等级">
         <span class="star">★</span><span class="star">★</span><span class="star">★</span>
@@ -173,6 +177,18 @@
           <button data-t="noon">热带正午</button>
           <button data-t="night">霓虹午夜</button>
           <button data-t="dawn">海岸日出</button>
+        </div>
+      </div>
+      <div class="setting-group">
+        <div class="weather-options">
+          <label id="weatherTitle">热带天气 · Y 切换</label>
+          <label><input id="lightningEnabled" type="checkbox" checked /> 闪电亮光</label>
+        </div>
+        <div class="seg" id="weatherSeg" role="group" aria-labelledby="weatherTitle">
+          <button data-weather="auto" class="active">自动</button>
+          <button data-weather="storm">雷阵雨</button>
+          <button data-weather="after">雨后</button>
+          <button data-weather="clear">晴天</button>
         </div>
       </div>
       <div class="setting-group">

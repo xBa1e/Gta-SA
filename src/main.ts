@@ -8,6 +8,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { AssetLoader } from './assets/AssetLoader';
 import { PhysicsWorld } from './physics/PhysicsWorld';
 import { CityBuilder } from './world/CityBuilder';
+import { weatherLabels, weatherModes, type WeatherMode } from './world/WeatherCycle';
 import { getSurfaceHeight } from './world/TerrainHeight';
 import { ParticleSystem } from './world/Particles';
 import { SoundEngine } from './audio/SoundEngine';
@@ -52,6 +53,7 @@ class VicePalmasGame {
 
   private running = false;
   private paused = false;
+  private weatherAudioPaused = false;
   private quality: QualityPreset = 'high';
   private useBloom = false;
   private shadowFrameTick = 0;
@@ -92,6 +94,8 @@ class VicePalmasGame {
         this.requestMouseLock();
       },
       onSetQuality: (q) => this.applyQuality(q),
+      onWeather: (mode) => this.setWeather(mode),
+      onFlashes: (enabled) => { this.city.weather.flashesEnabled = enabled; },
       onSetTime: (t) => {
         this.city.setTimePreset(t);
         this.hud.showBanner({ title: '时间已切换', subtitle: `迈阿密时段：${t.toUpperCase()}`, accent: '#ffbe3b' });
@@ -127,6 +131,8 @@ class VicePalmasGame {
     this.particles = new ParticleSystem(this.scene, 260);
     this.city = new CityBuilder(this.scene, this.renderer, this.assets.envMap, this.physics);
     this.city.build();
+    this.city.weather.flashesEnabled = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.hud.syncWeather(this.city);
 
     this.vehicleMgr = new VehicleManager(this.scene, this.assets, this.physics, this.particles);
     this.vehicleMgr.spawnInitialFleet();
@@ -238,6 +244,7 @@ class VicePalmasGame {
 
   private applyQuality(q: QualityPreset): void {
     this.quality = q;
+    this.city.storm.setQuality(q);
     this.renderScale = 1.0;
     this.perfTime = 0;
     this.perfFrames = 0;
@@ -526,6 +533,20 @@ class VicePalmasGame {
     }
   }
 
+  private setWeather(mode?: WeatherMode): void {
+    const weather = this.city.weather;
+    const next = mode ?? weatherModes[(weatherModes.indexOf(weather.mode) + 1) % weatherModes.length];
+    weather.select(next);
+    this.hud.syncWeather(this.city);
+    if (!this.isAnyModalOpen()) {
+      this.hud.showBanner({
+        title: weatherLabels[next],
+        subtitle: next === 'auto' ? '海湾天气将随时间变化' : 'Y 切换天气 · Esc 可关闭闪电亮光',
+        accent: '#7adfff',
+      });
+    }
+  }
+
   private cycleCameraMode(): void {
     const order: CameraMode[] = ['chase_far', 'chase_close', 'hood', 'orbit'];
     const labels: Record<CameraMode, string> = {
@@ -576,6 +597,7 @@ class VicePalmasGame {
         this.hud.showBanner({ title: `切换主角：${name}`, subtitle: 'GTA 6 双主角切换', accent: '#ff4b9a' });
       }
       if (e.code === 'KeyC') this.cycleCameraMode();
+      if (e.code === 'KeyY') this.setWeather();
       if (e.code === 'KeyT') {
         const p = this.city.cycleTimePreset();
         this.hud.showBanner({ title: '迈阿密时间切换', subtitle: `当前时段：${p.toUpperCase()}`, accent: '#ffbe3b' });
@@ -593,6 +615,11 @@ class VicePalmasGame {
     });
 
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    document.addEventListener('visibilitychange', () => {
+      this.lastFrameTime = performance.now();
+      this.weatherAudioPaused = document.hidden || this.isAnyModalOpen();
+      this.audio.pauseWeather(this.weatherAudioPaused);
+    });
     window.addEventListener('blur', () => {
       this.keys.clear();
       this.lastFreeMouseX = null;
@@ -956,8 +983,14 @@ class VicePalmasGame {
 
   private loop(now: number): void {
     requestAnimationFrame((t) => this.loop(t));
-    const dt = Math.min(0.033, Math.max(0.001, (now - this.lastFrameTime) / 1000));
+    const elapsed = Math.max(0, (now - this.lastFrameTime) / 1000);
+    const dt = Math.min(0.033, Math.max(0.001, elapsed));
     this.lastFrameTime = now;
+    const freezeWeather = this.isAnyModalOpen() || document.hidden;
+    if (freezeWeather !== this.weatherAudioPaused) {
+      this.weatherAudioPaused = freezeWeather;
+      this.audio.pauseWeather(freezeWeather);
+    }
 
     if (!this.running) {
       this.bootOrbitAngle += dt * 0.14;
@@ -970,6 +1003,11 @@ class VicePalmasGame {
         this.renderer.shadowMap.needsUpdate = true;
       }
     } else if (!this.isAnyModalOpen()) {
+      if (!freezeWeather) {
+        const weather = this.city.weather;
+        weather.step(Math.min(elapsed, .25));
+        this.audio.updateWeather(weather.rain, weather.thunder);
+      }
       this.stepSimulation(dt);
       this.tuneResolution(dt);
       // Throttle shadow map rebuild to 20Hz while rendering main pass at full 60Hz!
@@ -994,6 +1032,11 @@ class VicePalmasGame {
         },
         district: this.city.getDistrictAt(this.charMgr.playerPos.x, this.charMgr.playerPos.z),
         hour: +this.city.hour.toFixed(2),
+        weather: {
+          mode: this.city.weather.mode, rain: this.city.weather.rain, wetness: this.city.weather.wetness,
+          cloud: this.city.weather.cloud, flash: this.city.weather.flash,
+          strikes: this.city.weather.strikes, flashesEnabled: this.city.weather.flashesEnabled,
+        },
         camYaw: +this.camYaw.toFixed(3),
         camPitch: +this.camPitch.toFixed(3),
         mapOpen: this.mapOverlay.open,

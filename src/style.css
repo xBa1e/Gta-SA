@@ -94,6 +94,27 @@ body.playing #hud {
   color: #e2e8f0;
 }
 
+#weatherBadge {
+  pointer-events: auto;
+  background: none;
+  border: none;
+  padding: 4px 0;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--gold);
+}
+#weatherBadge[data-wet="true"] { color: #7adfff; }
+.weather-options { display: flex; align-items: baseline; justify-content: space-between; }
+#lightningEnabled { vertical-align: middle; accent-color: var(--gold); }
+#pauseModal .modal-card { max-height: 100%; overflow-y: auto; touch-action: pan-y; }
+@media (max-height: 670px) {
+  #pauseModal .modal-card { padding: 14px 18px; }
+  #pauseModal .setting-group, #pauseModal h2 { margin-bottom: 8px; }
+  #pauseModal .controls-help { padding: 6px 10px; margin-bottom: 9px; }
+}
+
 #starsRow {
   display: flex;
   gap: 5px;

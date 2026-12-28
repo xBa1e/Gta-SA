@@ -11,6 +11,7 @@ import {
 } from '../world/TerrainHeight';
 import type { SandboxBanner, SandboxSystem } from '../systems/SandboxSystem';
 import type { NavigationSystem } from '../systems/NavigationSystem';
+import type { WeatherMode } from '../world/WeatherCycle';
 import type {
   QualityPreset,
   ShopZone,
@@ -24,6 +25,8 @@ export interface HUDCallbacks {
   onSpawnVehicle: (kind: VehicleKind) => void;
   onSetQuality: (q: QualityPreset) => void;
   onSetTime: (t: TimePreset) => void;
+  onWeather: (mode?: WeatherMode) => void;
+  onFlashes: (enabled: boolean) => void;
   onSetGravity: (g: number) => void;
   onToggleMute: () => boolean;
   onRespawnCenter: () => void;
@@ -39,6 +42,11 @@ export class HUD {
 
   private cashEl = document.getElementById('cash')!;
   private clockEl = document.getElementById('clock')!;
+  private weatherLabel = document.getElementById('weatherLabel')!;
+  private weatherBadge = document.getElementById('weatherBadge')!;
+  private lightning = document.getElementById('lightningEnabled') as HTMLInputElement;
+  private weatherButtons = document.querySelectorAll<HTMLButtonElement>('#weatherSeg button');
+  private weatherMode?: WeatherMode;
   private starsEls = Array.from(document.querySelectorAll('#starsRow .star'));
   private districtEl = document.getElementById('districtBadge')!;
   private vehicleBadgeEl = document.getElementById('vehicleBadge')!;
@@ -139,6 +147,9 @@ export class HUD {
       const t = el.dataset.t as TimePreset;
       if (t) this.cb.onSetTime(t);
     });
+    this.weatherBadge.addEventListener('click', () => this.cb.onWeather());
+    this.bindSeg('weatherSeg', (el) => this.cb.onWeather(el.dataset.weather as WeatherMode));
+    this.lightning.addEventListener('change', () => this.cb.onFlashes(this.lightning.checked));
     this.bindSeg('gravitySeg', (el) => {
       const g = Number(el.dataset.g);
       if (Number.isFinite(g)) this.cb.onSetGravity(g);
@@ -155,6 +166,22 @@ export class HUD {
         onPick(b);
       });
     });
+  }
+
+  public syncWeather({ weather }: CityBuilder): void {
+    if (this.weatherMode !== weather.mode) {
+      this.weatherMode = weather.mode;
+      for (const btn of this.weatherButtons) {
+        const selected = btn.dataset.weather === weather.mode;
+        btn.classList.toggle('active', selected);
+        btn.setAttribute('aria-pressed', String(selected));
+      }
+    }
+    this.lightning.checked = weather.flashesEnabled;
+    if (this.weatherLabel.textContent !== weather.label) {
+      this.weatherLabel.textContent = weather.label;
+      this.weatherBadge.dataset.wet = String(weather.wetness > .05 || weather.rain > .08);
+    }
   }
 
   public setLoading(ratio: number, status: string, ready = false): void {
@@ -218,6 +245,7 @@ export class HUD {
     const hh = String(Math.floor(city.hour)).padStart(2, '0');
     const mm = String(Math.floor((city.hour % 1) * 60)).padStart(2, '0');
     this.clockEl.textContent = `${hh}:${mm}`;
+    this.syncWeather(city);
 
     this.starsEls.forEach((el, idx) => el.classList.toggle('on', idx < sandbox.wantedLevel));
     this.districtEl.textContent = city.getDistrictAt(playerPos.x, playerPos.z);
