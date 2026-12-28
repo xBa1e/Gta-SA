@@ -73,28 +73,28 @@ export class AssetLoader {
         },
       },
       {
-        label: '真人主角模型 (Jason · 现代便装)',
+        label: '写实真人主角 (Jason · 现代青年)',
         run: async () => {
-          const gltf = await this.gltfLoader.loadAsync('./models/characters/civilian.glb');
-          this.prepareShadowsAndPBR(gltf.scene, 0.9);
+          const gltf = await this.gltfLoader.loadAsync('./models/characters/jason.glb');
+          this.prepareShadowsAndPBR(gltf.scene, 0.88);
           this.humans.set('jason', {
             scene: gltf.scene,
             nativeClips: gltf.animations,
-            height: 1.84,
+            height: 1.82,
             usesMixamoPrefix: false,
           });
         },
       },
       {
-        label: '真人主角模型 (Lucia · 都市便装)',
+        label: '写实真人主角 (Lucia · 现代女主)',
         run: async () => {
-          const gltf = await this.gltfLoader.loadAsync('./models/characters/michelle.glb');
-          this.prepareShadowsAndPBR(gltf.scene, 0.9);
+          const gltf = await this.gltfLoader.loadAsync('./models/characters/lucia.glb');
+          this.prepareShadowsAndPBR(gltf.scene, 0.88);
           this.humans.set('lucia', {
             scene: gltf.scene,
             nativeClips: gltf.animations,
-            height: 1.68,
-            usesMixamoPrefix: true,
+            height: 1.72,
+            usesMixamoPrefix: false,
           });
         },
       },
@@ -124,10 +124,9 @@ export class AssetLoader {
     }
 
     // Photorealistic high-poly PBR vehicle GLBs only!
-    const vehicleFiles: Array<['ferrari' | 'car_concept' | 'classic_gt' | 'rally_chassis' | 'rally_wheel', string, string]> = [
+    const vehicleFiles: Array<['ferrari' | 'car_concept' | 'rally_chassis' | 'rally_wheel', string, string]> = [
       ['ferrari', './models/vehicles/ferrari.glb', 'Ferrari 458 超跑'],
       ['car_concept', './models/vehicles/car_concept.glb', 'Leonida GT 概念跑车'],
-      ['classic_gt', './models/vehicles/classic_gt.glb', 'Classic GT 经典跑车'],
       ['rally_chassis', './models/vehicles/rally_chassis.glb', 'Weevil Turbo 街头钢炮'],
       ['rally_wheel', './models/vehicles/rally_wheel.glb', '高性能轮毂'],
     ];
@@ -242,7 +241,7 @@ export class AssetLoader {
     const root = new THREE.Group();
     root.add(cloned);
 
-    // Ensure grounded feet at Y=0 and clean human PBR materials (NEVER tint skin/eyes/hair!)
+    // Clean realistic human PBR materials (preserving natural facial skin, eyes, hair & clothing!)
     cloned.traverse((child) => {
       if (!(child as THREE.Mesh).isMesh) return;
       const mesh = child as THREE.Mesh;
@@ -256,11 +255,15 @@ export class AssetLoader {
       const orig = mesh.material as THREE.MeshStandardMaterial;
       if (!orig || !orig.clone) return;
       const mat = orig.clone();
-      mat.envMapIntensity = 0.85;
+      mat.envMapIntensity = 0.8;
 
-      // Subtle warm skin shading (reduces plastic look)
       if (name.includes('head') || name.includes('body') || name.includes('skin')) {
-        if ('roughness' in mat) mat.roughness = Math.max(0.48, mat.roughness ?? 0.55);
+        if ('roughness' in mat) mat.roughness = Math.max(0.52, mat.roughness ?? 0.58);
+      }
+      // Give Lucia natural dark brunette hair instead of bright neon-purple anime dye
+      if (key === 'lucia' && name.includes('hair')) {
+        mat.color.setHex(0x3a261e);
+        if ('roughness' in mat) mat.roughness = 0.72;
       }
 
       if (outfit) {
@@ -281,11 +284,6 @@ export class AssetLoader {
     for (const [ak, clip] of sourceMap.entries()) {
       clips.set(ak, clip);
     }
-    // Preserve Lucia's native SambaDance clip for vibrant beach party dancing!
-    if (key === 'lucia') {
-      const samba = asset.nativeClips.find((c) => c.name.includes('Samba'));
-      if (samba) clips.set('dance', samba);
-    }
 
     return { group: root, mixer, clips };
   }
@@ -305,31 +303,31 @@ export class AssetLoader {
 
     const bodyPaintMat = new THREE.MeshPhysicalMaterial({
       color: paintColor,
-      metalness: spec.kind === 'police' ? 0.35 : 0.58,
+      metalness: spec.kind === 'police' ? 0.42 : 0.68,
+      roughness: 0.13,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.035,
+      envMapIntensity: 2.1,
+    });
+    bodyMaterials.push(bodyPaintMat);
+
+    const accentPaintMat = new THREE.MeshPhysicalMaterial({
+      color: spec.kind === 'police' ? 0xf4f6fa : 0x161a22,
+      metalness: 0.55,
       roughness: 0.16,
       clearcoat: 1.0,
       clearcoatRoughness: 0.04,
       envMapIntensity: 1.9,
     });
-    bodyMaterials.push(bodyPaintMat);
-
-    const accentPaintMat = new THREE.MeshPhysicalMaterial({
-      color: spec.kind === 'police' ? 0xf4f6fa : paintColor,
-      metalness: 0.4,
-      roughness: 0.18,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
-      envMapIntensity: 1.85,
-    });
 
     const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0b1420,
-      metalness: 0.25,
-      roughness: 0.04,
+      color: 0x09111c,
+      metalness: 0.28,
+      roughness: 0.03,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.84,
       clearcoat: 1.0,
-      envMapIntensity: 2.1,
+      envMapIntensity: 2.25,
     });
 
     const tailMat = new THREE.MeshStandardMaterial({
@@ -367,7 +365,8 @@ export class AssetLoader {
 
       const scaledBox = new THREE.Box3().setFromObject(mainChassisMesh);
       const c = scaledBox.getCenter(new THREE.Vector3());
-      alignGroup.position.set(-c.x, -scaledBox.min.y + 0.22, -c.z);
+      // Planted street-coupe ride height (14cm ground clearance, zero lifted SUV gap!)
+      alignGroup.position.set(-c.x, -scaledBox.min.y + 0.14, -c.z);
       alignGroup.updateMatrixWorld(true);
 
       // Upgrade materials on rally coupe
@@ -388,14 +387,15 @@ export class AssetLoader {
         }
       });
 
-      // Attach 4 real rally_wheel.glb wheels at accurate wheel-arch positions
+      // Attach 4 real rally_wheel.glb wheels tucked cleanly inside wheel arches
       const finalBox = new THREE.Box3().setFromObject(mainChassisMesh);
       const fSize = finalBox.getSize(new THREE.Vector3());
+      const wheelRadius = 0.34;
       const wheelSpecCoords: Array<[number, number, number, boolean, boolean]> = [
-        [fSize.x * 0.44, 0.36, fSize.z * 0.3, true, true],
-        [-fSize.x * 0.44, 0.36, fSize.z * 0.3, true, false],
-        [fSize.x * 0.44, 0.36, -fSize.z * 0.31, false, true],
-        [-fSize.x * 0.44, 0.36, -fSize.z * 0.31, false, false],
+        [fSize.x * 0.43, wheelRadius, fSize.z * 0.3, true, true],
+        [-fSize.x * 0.43, wheelRadius, fSize.z * 0.3, true, false],
+        [fSize.x * 0.43, wheelRadius, -fSize.z * 0.31, false, true],
+        [-fSize.x * 0.43, wheelRadius, -fSize.z * 0.31, false, false],
       ];
 
       const wheelsHolder = new THREE.Group();
@@ -403,7 +403,7 @@ export class AssetLoader {
 
       for (const [wx, wy, wz, isFront, isLeft] of wheelSpecCoords) {
         const wClone = wheelGltf.scene.clone(true);
-        wClone.scale.setScalar(1.08);
+        wClone.scale.setScalar(1.04);
         if (!isLeft) wClone.rotation.y = Math.PI;
         wClone.traverse((ch) => {
           if ((ch as THREE.Mesh).isMesh) {
@@ -421,7 +421,8 @@ export class AssetLoader {
           steerPivot,
           spinPivot,
           restLocalPos: new THREE.Vector3(wx, wy - spec.chassisOffsetY, wz),
-          radius: 0.36,
+          restVisualY: wy,
+          radius: wheelRadius,
           isFront,
           isLeft,
         });
@@ -441,6 +442,7 @@ export class AssetLoader {
 
       const outerRoot = new THREE.Group();
       visualRoot.position.y = -spec.chassisOffsetY;
+      this.addVehicleContactShadow(visualRoot, spec.chassisHalfExtents[0] * 2.45, spec.chassisHalfExtents[2] * 2.38);
       outerRoot.add(visualRoot);
       return { root: outerRoot, wheels, tailMaterials, bodyMaterials, size: fSize };
     }
@@ -529,7 +531,8 @@ export class AssetLoader {
       if (wBox.isEmpty()) continue;
       const wCenter = wBox.getCenter(new THREE.Vector3());
       const wSize = wBox.getSize(new THREE.Vector3());
-      const radius = Math.max(0.3, Math.min(0.48, wSize.y * 0.5));
+      // Exact grounded axle height equals physical tire radius (prevents lifted suspension gap!)
+      const radius = Math.max(0.28, Math.min(0.42, Math.min(wCenter.y, wSize.y * 0.5)));
 
       const steerPivot = new THREE.Group();
       steerPivot.position.copy(wCenter);
@@ -543,6 +546,7 @@ export class AssetLoader {
         steerPivot,
         spinPivot,
         restLocalPos: new THREE.Vector3(wCenter.x, wCenter.y - spec.chassisOffsetY, wCenter.z),
+        restVisualY: wCenter.y,
         radius,
         isFront: wCenter.z > 0,
         isLeft: wCenter.x > 0,
@@ -606,8 +610,38 @@ export class AssetLoader {
 
     const outerRoot = new THREE.Group();
     visualRoot.position.y = -spec.chassisOffsetY;
+    this.addVehicleContactShadow(visualRoot, spec.chassisHalfExtents[0] * 2.45, spec.chassisHalfExtents[2] * 2.38);
     outerRoot.add(visualRoot);
 
     return { root: outerRoot, wheels, tailMaterials, bodyMaterials, size };
+  }
+
+  private contactShadowTex: THREE.CanvasTexture | null = null;
+
+  private addVehicleContactShadow(visualRoot: THREE.Group, width: number, length: number): void {
+    if (!this.contactShadowTex) {
+      const c = document.createElement('canvas');
+      c.width = 128;
+      c.height = 128;
+      const g = c.getContext('2d')!;
+      const grad = g.createRadialGradient(64, 64, 12, 64, 64, 60);
+      grad.addColorStop(0, 'rgba(5,7,14,0.88)');
+      grad.addColorStop(0.55, 'rgba(6,8,16,0.52)');
+      grad.addColorStop(1, 'rgba(6,8,16,0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 128, 128);
+      this.contactShadowTex = new THREE.CanvasTexture(c);
+    }
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(width, length), mat);
+    quad.rotation.x = -Math.PI / 2;
+    quad.position.y = 0.05;
+    visualRoot.add(quad);
   }
 }

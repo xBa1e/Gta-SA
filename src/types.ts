@@ -48,6 +48,7 @@ export interface WheelRig {
   steerPivot: THREE.Group;
   spinPivot: THREE.Group;
   restLocalPos: THREE.Vector3;
+  restVisualY: number;
   radius: number;
   isFront: boolean;
   isLeft: boolean;
@@ -128,6 +129,24 @@ export interface GarageZone {
   x: number;
   z: number;
   radius: number;
+}
+
+export type ShopKind = 'respray' | 'customs' | 'clothing' | 'food' | 'gear' | 'cafe';
+
+export interface ShopZone {
+  id: string;
+  kind: ShopKind;
+  name: string;
+  shortLabel: string;
+  district: string;
+  description: string;
+  cost: number;
+  iconChar: string;
+  color: string;
+  x: number;
+  z: number;
+  radius: number;
+  requiresVehicle?: boolean;
 }
 
 export interface WaypointState {

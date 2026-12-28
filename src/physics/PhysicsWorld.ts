@@ -34,6 +34,38 @@ export class PhysicsWorld {
     return this.world.createCollider(colDesc, body);
   }
 
+  /**
+   * Builds an exact Rapier3D static triangle-mesh collider directly from any 3D terrain
+   * BufferGeometry so hills, valleys, mountain roads, beaches, and offshore islands match
+   * rendered geometry with 100% physical fidelity!
+   */
+  public createTerrainTrimesh(geometry: THREE.BufferGeometry, friction = 1.0): RAPIER.Collider {
+    const pos = geometry.attributes.position;
+    const vertices = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      vertices[i * 3] = pos.getX(i);
+      vertices[i * 3 + 1] = pos.getY(i);
+      vertices[i * 3 + 2] = pos.getZ(i);
+    }
+
+    let indices: Uint32Array;
+    if (geometry.index) {
+      const idxArr = geometry.index.array;
+      indices = new Uint32Array(idxArr.length);
+      for (let i = 0; i < idxArr.length; i++) indices[i] = idxArr[i];
+    } else {
+      indices = new Uint32Array(pos.count);
+      for (let i = 0; i < pos.count; i++) indices[i] = i;
+    }
+
+    const bodyDesc = this.rapier.RigidBodyDesc.fixed();
+    const body = this.world.createRigidBody(bodyDesc);
+    const colDesc = this.rapier.ColliderDesc.trimesh(vertices, indices)
+      .setFriction(friction)
+      .setRestitution(0.04);
+    return this.world.createCollider(colDesc, body);
+  }
+
   public createStaticBox(
     x: number,
     y: number,
@@ -116,19 +148,27 @@ export class PhysicsWorld {
     controller.indexUpAxis = 1;
     controller.setIndexForwardAxis = 2; // +Z forward!
 
+    // Compute exact static-equilibrium suspension length under gravity so tires rest
+    // flush inside the fenders at factory supercar stance (zero lifted suspension bug!).
+    const staticSag = Math.min(
+      spec.suspensionRest * 0.45,
+      Math.abs(this.gravityY) / (4 * Math.max(10, spec.suspensionStiffness))
+    );
+    const eqSuspLen = Math.max(0.06, spec.suspensionRest - staticSag);
+
     const wheelPositions: Array<{ x: number; y: number; z: number; r: number }> =
       wheels.length >= 4
         ? wheels.slice(0, 4).map((w) => ({
             x: w.restLocalPos.x,
-            y: w.restLocalPos.y + spec.suspensionRest * 0.55,
+            y: w.restLocalPos.y + eqSuspLen,
             z: w.restLocalPos.z,
             r: w.radius,
           }))
         : [
-            { x: hx * 0.92, y: -hy * 0.35, z: hz * 0.68, r: 0.36 },
-            { x: -hx * 0.92, y: -hy * 0.35, z: hz * 0.68, r: 0.36 },
-            { x: hx * 0.92, y: -hy * 0.35, z: -hz * 0.68, r: 0.36 },
-            { x: -hx * 0.92, y: -hy * 0.35, z: -hz * 0.68, r: 0.36 },
+            { x: hx * 0.92, y: -hy * 0.35 + eqSuspLen, z: hz * 0.68, r: 0.35 },
+            { x: -hx * 0.92, y: -hy * 0.35 + eqSuspLen, z: hz * 0.68, r: 0.35 },
+            { x: hx * 0.92, y: -hy * 0.35 + eqSuspLen, z: -hz * 0.68, r: 0.35 },
+            { x: -hx * 0.92, y: -hy * 0.35 + eqSuspLen, z: -hz * 0.68, r: 0.35 },
           ];
 
     for (let i = 0; i < wheelPositions.length; i++) {

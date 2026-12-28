@@ -3,6 +3,15 @@ import type { AssetLoader } from '../assets/AssetLoader';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { ParticleSystem } from '../world/Particles';
 import { ROAD_COORDS } from '../world/CityBuilder';
+import {
+  WATER_LEVEL,
+  WORLD_MAX_X,
+  WORLD_MAX_Z,
+  WORLD_MIN_X,
+  WORLD_MIN_Z,
+  getSurfaceHeight,
+  getTerrainHeight,
+} from '../world/TerrainHeight';
 import type { ControlsState, VehicleInstance, VehicleKind, VehicleSpec } from '../types';
 
 export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
@@ -17,17 +26,17 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
     brakeForce: 48,
     handbrakeForce: 70,
     steerMax: 0.48,
-    suspensionRest: 0.28,
-    suspensionStiffness: 52,
-    suspensionCompression: 4.8,
-    suspensionRelaxation: 5.2,
-    maxSuspensionTravel: 0.22,
-    frictionSlip: 3.15,
+    suspensionRest: 0.19,
+    suspensionStiffness: 68,
+    suspensionCompression: 6.2,
+    suspensionRelaxation: 6.6,
+    maxSuspensionTravel: 0.13,
+    frictionSlip: 3.2,
     driftFrictionSlip: 0.92,
-    sideFriction: 1.38,
+    sideFriction: 1.42,
     awd: true,
     chassisHalfExtents: [0.96, 0.36, 2.2],
-    chassisOffsetY: 0.56,
+    chassisOffsetY: 0.54,
     defaultColor: 0xd91c24,
     enginePitchBase: 78,
   },
@@ -35,51 +44,51 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
     kind: 'concept_gt',
     modelKey: 'car_concept',
     displayName: 'Pfister Leonida GT',
-    category: '未来概念跑车 · Concept',
+    category: '未来概念超跑 · Hypercar',
     mass: 1460,
     engineForce: 16800,
     maxSpeedKmh: 258,
     brakeForce: 50,
     handbrakeForce: 72,
     steerMax: 0.48,
-    suspensionRest: 0.3,
-    suspensionStiffness: 50,
-    suspensionCompression: 4.7,
-    suspensionRelaxation: 5.1,
-    maxSuspensionTravel: 0.24,
-    frictionSlip: 3.2,
+    suspensionRest: 0.2,
+    suspensionStiffness: 66,
+    suspensionCompression: 6.0,
+    suspensionRelaxation: 6.4,
+    maxSuspensionTravel: 0.14,
+    frictionSlip: 3.25,
     driftFrictionSlip: 0.95,
-    sideFriction: 1.4,
+    sideFriction: 1.44,
     awd: true,
-    chassisHalfExtents: [0.98, 0.4, 2.26],
-    chassisOffsetY: 0.6,
+    chassisHalfExtents: [0.98, 0.38, 2.26],
+    chassisOffsetY: 0.56,
     defaultColor: 0x0ea5e9,
     enginePitchBase: 72,
   },
   classic_gt: {
     kind: 'classic_gt',
-    modelKey: 'classic_gt',
-    displayName: 'Imponte Classic GT',
-    category: '经典肌肉跑车 · Muscle',
+    modelKey: 'car_concept',
+    displayName: 'Imponte Vice GT',
+    category: '罪恶都市性能轿跑 · Grand Tourer',
     mass: 1520,
-    engineForce: 15600,
-    maxSpeedKmh: 222,
-    brakeForce: 42,
-    handbrakeForce: 64,
-    steerMax: 0.52,
-    suspensionRest: 0.32,
-    suspensionStiffness: 44,
-    suspensionCompression: 4.4,
-    suspensionRelaxation: 4.8,
-    maxSuspensionTravel: 0.26,
-    frictionSlip: 2.7,
-    driftFrictionSlip: 0.78,
-    sideFriction: 1.18,
+    engineForce: 16000,
+    maxSpeedKmh: 232,
+    brakeForce: 46,
+    handbrakeForce: 66,
+    steerMax: 0.5,
+    suspensionRest: 0.21,
+    suspensionStiffness: 62,
+    suspensionCompression: 5.6,
+    suspensionRelaxation: 6.0,
+    maxSuspensionTravel: 0.15,
+    frictionSlip: 2.95,
+    driftFrictionSlip: 0.82,
+    sideFriction: 1.28,
     awd: false,
-    chassisHalfExtents: [0.94, 0.4, 2.22],
-    chassisOffsetY: 0.58,
-    defaultColor: 0x1d4ed8,
-    enginePitchBase: 56,
+    chassisHalfExtents: [0.98, 0.38, 2.26],
+    chassisOffsetY: 0.56,
+    defaultColor: 0x1e3a8a,
+    enginePitchBase: 58,
   },
   police: {
     kind: 'police',
@@ -92,17 +101,17 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
     brakeForce: 52,
     handbrakeForce: 70,
     steerMax: 0.5,
-    suspensionRest: 0.32,
-    suspensionStiffness: 50,
-    suspensionCompression: 4.8,
-    suspensionRelaxation: 5.1,
-    maxSuspensionTravel: 0.26,
-    frictionSlip: 3.25,
+    suspensionRest: 0.22,
+    suspensionStiffness: 64,
+    suspensionCompression: 5.8,
+    suspensionRelaxation: 6.2,
+    maxSuspensionTravel: 0.15,
+    frictionSlip: 3.3,
     driftFrictionSlip: 1.0,
-    sideFriction: 1.38,
+    sideFriction: 1.42,
     awd: true,
-    chassisHalfExtents: [0.98, 0.42, 2.26],
-    chassisOffsetY: 0.6,
+    chassisHalfExtents: [0.98, 0.38, 2.26],
+    chassisOffsetY: 0.56,
     defaultColor: 0x111827,
     hasSiren: true,
     enginePitchBase: 64,
@@ -118,17 +127,17 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
     brakeForce: 45,
     handbrakeForce: 68,
     steerMax: 0.56,
-    suspensionRest: 0.28,
-    suspensionStiffness: 48,
-    suspensionCompression: 4.5,
-    suspensionRelaxation: 4.9,
-    maxSuspensionTravel: 0.22,
-    frictionSlip: 2.65,
+    suspensionRest: 0.19,
+    suspensionStiffness: 66,
+    suspensionCompression: 5.8,
+    suspensionRelaxation: 6.2,
+    maxSuspensionTravel: 0.13,
+    frictionSlip: 2.7,
     driftFrictionSlip: 0.72,
-    sideFriction: 1.12,
+    sideFriction: 1.15,
     awd: false,
     chassisHalfExtents: [0.96, 0.36, 2.2],
-    chassisOffsetY: 0.56,
+    chassisOffsetY: 0.54,
     defaultColor: 0xff3b8d,
     enginePitchBase: 82,
   },
@@ -143,17 +152,17 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
     brakeForce: 42,
     handbrakeForce: 62,
     steerMax: 0.52,
-    suspensionRest: 0.34,
-    suspensionStiffness: 42,
-    suspensionCompression: 4.2,
-    suspensionRelaxation: 4.6,
-    maxSuspensionTravel: 0.28,
-    frictionSlip: 2.85,
+    suspensionRest: 0.23,
+    suspensionStiffness: 56,
+    suspensionCompression: 5.2,
+    suspensionRelaxation: 5.6,
+    maxSuspensionTravel: 0.16,
+    frictionSlip: 2.95,
     driftFrictionSlip: 0.85,
-    sideFriction: 1.24,
+    sideFriction: 1.28,
     awd: true,
-    chassisHalfExtents: [0.88, 0.44, 2.02],
-    chassisOffsetY: 0.62,
+    chassisHalfExtents: [0.88, 0.4, 2.02],
+    chassisOffsetY: 0.58,
     defaultColor: 0xf97316,
     enginePitchBase: 66,
   },
@@ -168,17 +177,17 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
     brakeForce: 40,
     handbrakeForce: 58,
     steerMax: 0.5,
-    suspensionRest: 0.34,
-    suspensionStiffness: 40,
-    suspensionCompression: 4.2,
-    suspensionRelaxation: 4.6,
-    maxSuspensionTravel: 0.28,
-    frictionSlip: 2.8,
+    suspensionRest: 0.23,
+    suspensionStiffness: 54,
+    suspensionCompression: 5.2,
+    suspensionRelaxation: 5.6,
+    maxSuspensionTravel: 0.16,
+    frictionSlip: 2.85,
     driftFrictionSlip: 0.9,
-    sideFriction: 1.2,
+    sideFriction: 1.24,
     awd: false,
-    chassisHalfExtents: [0.88, 0.44, 2.02],
-    chassisOffsetY: 0.62,
+    chassisHalfExtents: [0.88, 0.4, 2.02],
+    chassisOffsetY: 0.58,
     defaultColor: 0xf5b716,
     hasTaxiSign: true,
     enginePitchBase: 60,
@@ -215,25 +224,39 @@ export class VehicleManager {
   ) {}
 
   public spawnInitialFleet(): void {
-    // Showcase realistic Vice City fleet parked right near Ocean Drive / Palm Strip!
+    // Showcase realistic Vice City fleet parked across Ocean Drive, Pegassi Residences & outer Leonida biomes!
     this.spawnVehicle('ferrari', new THREE.Vector3(31.8, 0.95, 16), Math.PI, 0xd91c24, false);
     this.spawnVehicle('concept_gt', new THREE.Vector3(40.2, 1.0, 9), 0, 0x06b6d4, false);
-    this.spawnVehicle('classic_gt', new THREE.Vector3(24, 1.0, 27), Math.PI * 0.5, 0x1d4ed8, false);
+    this.spawnVehicle('rally_coupe', new THREE.Vector3(24, 1.0, 27), Math.PI * 0.5, 0xf5b716, false);
     this.spawnVehicle('police', new THREE.Vector3(-31.8, 1.0, 12), Math.PI, 0x111827, false);
+    // Pearl White Grotti Cheetah outside Pegassi Residences Rotunda (ULTIMATE_EDITION_GROTTI_CHEETAH_01.jpg!)
+    this.spawnVehicle('ferrari', new THREE.Vector3(88, 0.95, 22), Math.PI * 0.72, 0xf8fafc, false);
+    // Vintage Vice Yellow Coupe outside Ocean View Hotel (VAPID_STANIER_01.jpg!)
+    this.spawnVehicle('rally_coupe', new THREE.Vector3(144, 1.0, 29), Math.PI * 0.5, 0xf5b716, false);
     this.spawnVehicle('drift_spider', new THREE.Vector3(104, 0.95, 22), Math.PI, 0xff3b8d, false);
     this.spawnVehicle('rally_coupe', new THREE.Vector3(-138, 1.05, -56), 0, 0x10b981, false);
     this.spawnVehicle('taxi', new THREE.Vector3(104, 1.0, -18), Math.PI, 0xf5b716, false);
     this.spawnVehicle('ferrari', new THREE.Vector3(186, 0.95, 108), Math.PI / 2, 0xffb300, false);
 
-    // Cruising AI photorealistic traffic (distinct paint colors, spaced cleanly!)
+    // Outer Leonida Biomes Fleet!
+    // 1. Classic retro collector car parked under Leonida Key Stilt Safehouse (SAFEHOUSE_VEHICLES_01.jpg!)
+    const keyY = getTerrainHeight(386, 20) + 1.05;
+    this.spawnVehicle('rally_coupe', new THREE.Vector3(386, keyY, 20), Math.PI * 0.85, 0xf59e0b, false);
+    // 2. Rally off-roader parked at Mount Kalaga Scenic Summit Overlook!
+    const mtnY = getTerrainHeight(-82, -296) + 1.1;
+    this.spawnVehicle('rally_coupe', new THREE.Vector3(-82, mtnY, -296), 0.15, 0x10b981, false);
+    // 3. Vintage collector coupe outside Port Gellhorn Starlet Motel (Port_Gellhorn_01.jpg!)
+    this.spawnVehicle('classic_gt', new THREE.Vector3(-128, 1.15, 241), Math.PI * 0.35, 0x0d9488, false);
+    // 4. Muscle car ready at Grassrivers Swamp Boardwalk entrance
+    this.spawnVehicle('rally_coupe', new THREE.Vector3(-198, 1.45, 108), -Math.PI / 2, 0xf97316, false);
+
+    // Cruising AI photorealistic traffic (5 well-spaced sleek cars to keep FPS silky!)
     const aiSpawns: Array<[VehicleKind, number, number, 'x' | 'z', 1 | -1, number]> = [
       ['concept_gt', 36 + 3.6, -78, 'z', 1, 0xf8fafc],
-      ['classic_gt', -36 - 3.6, 84, 'z', -1, 0x10b981],
-      ['rally_coupe', 108 + 3.6, -54, 'z', 1, 0xe11d48],
+      ['rally_coupe', -36 - 3.6, 84, 'z', -1, 0x10b981],
       ['police', -108 + 3.6, -64, 'z', 1, 0x111827],
       ['ferrari', -48, 36 + 3.6, 'x', 1, 0x151922],
       ['taxi', 82, -36 - 3.6, 'x', -1, 0xf5b716],
-      ['drift_spider', -80, -108 + 3.6, 'x', 1, 0x06b6d4],
     ];
 
     for (const [kind, x, z, axis, sign, color] of aiSpawns) {
@@ -346,10 +369,11 @@ export class VehicleManager {
   }
 
   public spawnNearPlayer(kind: VehicleKind, playerPos: THREE.Vector3, forwardYaw: number): VehicleInstance {
-    const offset = new THREE.Vector3(Math.sin(forwardYaw) * 6.8, 1.15, Math.cos(forwardYaw) * 6.8);
+    const offset = new THREE.Vector3(Math.sin(forwardYaw) * 6.8, 0, Math.cos(forwardYaw) * 6.8);
     const spawnPos = playerPos.clone().add(offset);
-    spawnPos.x = THREE.MathUtils.clamp(spawnPos.x, -210, 215);
-    spawnPos.z = THREE.MathUtils.clamp(spawnPos.z, -210, 210);
+    spawnPos.x = THREE.MathUtils.clamp(spawnPos.x, WORLD_MIN_X + 20, WORLD_MAX_X - 20);
+    spawnPos.z = THREE.MathUtils.clamp(spawnPos.z, WORLD_MIN_Z + 20, WORLD_MAX_Z - 20);
+    spawnPos.y = Math.max(playerPos.y, getSurfaceHeight(spawnPos.x, spawnPos.z)) + 1.25;
     const paint =
       kind === 'police' || kind === 'taxi'
         ? VEHICLE_SPECS[kind].defaultColor
@@ -378,6 +402,16 @@ export class VehicleManager {
     const mats = this.bodyMaterialsMap.get(car.id) ?? [];
     for (const m of mats) m.color.setHex(nextColor);
     return nextColor;
+  }
+
+  public tunePerformance(car: VehicleInstance): void {
+    car.hp = car.maxHp;
+    car.spec = {
+      ...car.spec,
+      engineForce: Math.min(24000, Math.round(car.spec.engineForce * 1.15)),
+      maxSpeedKmh: Math.min(310, Math.round(car.spec.maxSpeedKmh + 22)),
+    };
+    this.repairAndRespray(car);
   }
 
   public flipUpright(car: VehicleInstance): void {
@@ -428,8 +462,19 @@ export class VehicleManager {
       const spec = car.spec;
 
       const tr = body.translation();
-      const rot = body.rotation();
       const lv = body.linvel();
+      const distSqToPlayer = (tr.x - playerPos.x) ** 2 + (tr.z - playerPos.z) ** 2;
+
+      // Performance culling: distant stationary parked vehicles skip Rapier raycast suspension until approached!
+      const isIdleParked = !car.isPlayerControlled && !car.isAI && !car.isPoliceChaser;
+      const speedSq = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z;
+      if (isIdleParked && distSqToPlayer > 78 * 78 && speedSq < 0.04) {
+        car.root.visible = distSqToPlayer < 210 * 210;
+        continue;
+      }
+      car.root.visible = true;
+
+      const rot = body.rotation();
       const av = body.angvel();
 
       tmpQ.set(rot.x, rot.y, rot.z, rot.w);
@@ -557,7 +602,7 @@ export class VehicleManager {
         }
       }
 
-      if (tr.y < -3.5) {
+      if (tr.y < WATER_LEVEL - 1.45) {
         body.setTranslation({ x: 32, y: 2.5, z: 16 }, true);
         body.setLinvel({ x: 0, y: 0, z: 0 }, true);
         body.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -574,7 +619,13 @@ export class VehicleManager {
         const rotAng = ctrl.wheelRotation(i) ?? 0;
 
         if (conn) {
-          w.steerPivot.position.y = conn.y - suspLen + spec.chassisOffsetY;
+          // Clamp visual wheel travel realistically inside the wheel well (zero lifted gap!)
+          const rawY = conn.y - suspLen + spec.chassisOffsetY;
+          w.steerPivot.position.y = THREE.MathUtils.clamp(
+            rawY,
+            w.restVisualY - 0.085,
+            w.restVisualY + 0.075
+          );
         }
         w.steerPivot.rotation.y = steer;
         w.spinPivot.rotation.x = rotAng;

@@ -8,6 +8,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { AssetLoader } from './assets/AssetLoader';
 import { PhysicsWorld } from './physics/PhysicsWorld';
 import { CityBuilder } from './world/CityBuilder';
+import { getSurfaceHeight } from './world/TerrainHeight';
 import { ParticleSystem } from './world/Particles';
 import { SoundEngine } from './audio/SoundEngine';
 import { VehicleManager } from './entities/VehicleManager';
@@ -51,8 +52,9 @@ class VicePalmasGame {
 
   private running = false;
   private paused = false;
-  private quality: QualityPreset = 'ultra';
-  private useBloom = true;
+  private quality: QualityPreset = 'high';
+  private useBloom = false;
+  private shadowFrameTick = 0;
 
   private activeCar: VehicleInstance | null = null;
   private cameraMode: CameraMode = 'chase_far';
@@ -78,6 +80,9 @@ class VicePalmasGame {
 
   private lastFrameTime = 0;
   private hudAcc = 0;
+  private renderScale = 1.0;
+  private perfTime = 0;
+  private perfFrames = 0;
 
   public async boot(): Promise<void> {
     this.hud = new HUD({
@@ -152,10 +157,14 @@ class VicePalmasGame {
       onWaypointCleared: () => {
         this.hud.showBanner({ title: '已清除 GPS 导航', subtitle: '按 M 随时打开全城地图', accent: '#94a3b8' });
       },
+      onFastTravel: (x, z, label) => {
+        this.fastTravelTo(x, z, label);
+      },
     });
 
     this.bindInputs();
-    this.applyQuality(matchMedia('(pointer: coarse)').matches ? 'high' : 'ultra');
+    // Default to silky 60fps 'high' (single-pass MSAA PBR + shadows); user can toggle Ultra Bloom in Esc menu
+    this.applyQuality(matchMedia('(pointer: coarse)').matches ? 'fast' : 'high');
 
     // Settle all parked vehicles & destructible props cleanly before gameplay starts
     for (let i = 0; i < 36; i++) {
@@ -197,6 +206,8 @@ class VicePalmasGame {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.25, 920);
@@ -227,21 +238,48 @@ class VicePalmasGame {
 
   private applyQuality(q: QualityPreset): void {
     this.quality = q;
-    const dpr = window.devicePixelRatio || 1;
+    this.renderScale = 1.0;
+    this.perfTime = 0;
+    this.perfFrames = 0;
+    this.applyPixelRatio();
     if (q === 'ultra') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.75));
       this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.needsUpdate = true;
       this.useBloom = true;
     } else if (q === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
       this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.needsUpdate = true;
       this.useBloom = false;
     } else {
-      this.renderer.setPixelRatio(1);
       this.renderer.shadowMap.enabled = false;
       this.useBloom = false;
     }
     this.onResize();
+  }
+
+  private applyPixelRatio(): void {
+    const dpr = window.devicePixelRatio || 1;
+    const cap = this.quality === 'ultra' ? 1.75 : this.quality === 'high' ? 1.45 : 1.0;
+    const budget = this.quality === 'ultra' ? 2800000 : this.quality === 'high' ? 1800000 : 1100000;
+    const budgetRatio = Math.sqrt(budget / Math.max(1, window.innerWidth * window.innerHeight));
+    const ratio = Math.min(dpr, cap, budgetRatio) * this.renderScale;
+    this.renderer.setPixelRatio(Math.max(0.75, ratio));
+  }
+
+  private tuneResolution(dt: number): void {
+    if (dt <= 0 || dt > 0.25) return;
+    this.perfTime += dt;
+    this.perfFrames++;
+    if (this.perfTime < 2.6) return;
+    const fps = this.perfFrames / this.perfTime;
+    const next = THREE.MathUtils.clamp(this.renderScale + (fps < 30 ? -0.1 : fps > 54 ? 0.05 : 0), 0.72, 1.0);
+    if (Math.abs(next - this.renderScale) > 0.01) {
+      this.renderScale = next;
+      this.applyPixelRatio();
+      this.onResize();
+    }
+    this.perfTime = 0;
+    this.perfFrames = 0;
   }
 
   private isAnyModalOpen(): boolean {
@@ -331,6 +369,49 @@ class VicePalmasGame {
     }
   }
 
+  private fastTravelTo(x: number, z: number, label: string): void {
+    const gy = getSurfaceHeight(x, z);
+    // Orient camera gracefully toward each biome's signature landmark!
+    let viewYaw = Math.PI;
+    if (z < -200 && x > 0) viewYaw = -0.35; // Facing NE straight at illuminated VICE CITY hillside sign!
+    else if (z < -200) viewYaw = Math.PI + 0.12; // Looking South from Mount Kalaga summit over Vice City!
+    else if (x > 300) viewYaw = -0.58; // Facing NE at Leonida Key Turquoise Stilt Safehouse & Cove!
+    else if (x > 195) viewYaw = -1.25; // Looking East-NE past Lifeguard Tower across Turquoise Bay & Neon Bridge!
+    else if (x < -200) viewYaw = 1.52; // Looking West along Boardwalk at Grassrivers Airboat Shack & Wetlands!
+    else if (z > 200 && x < -40) viewYaw = 0.14; // Facing North at Port Gellhorn Starlet Motel & Neon Sign!
+    else if (z > 200) viewYaw = Math.PI - 0.35; // Facing South-East at Port Gellhorn Cranes, Containers & Ship!
+    else if (x > 125) viewYaw = 0.04; // Facing North at Ocean View Hotel marquee!
+    else if (x > 70) viewYaw = 0.36; // Facing NW at Pegassi Residences Rotunda & White Supercar!
+
+    if (this.activeCar) {
+      this.activeCar.chassisBody.setTranslation({ x, y: gy + 1.25, z }, true);
+      this.activeCar.chassisBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      this.activeCar.chassisBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), viewYaw + Math.PI);
+      this.activeCar.chassisBody.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+    } else {
+      this.charMgr.teleportPlayer(new THREE.Vector3(x, gy + 1.25, z), viewYaw + Math.PI);
+    }
+
+    this.camYaw = viewYaw;
+    this.camPitch = 0.17;
+    this.lastMouseMoveTime = performance.now() / 1000;
+    const dist = this.activeCar ? 8.8 : 4.8;
+    this.camPos.set(
+      x + Math.sin(this.camYaw) * Math.cos(this.camPitch) * dist,
+      gy + 2.2 + Math.sin(this.camPitch) * dist,
+      z + Math.cos(this.camYaw) * Math.cos(this.camPitch) * dist
+    );
+    this.camLook.set(x, gy + 1.4, z);
+    this.toggleMap(false);
+    this.audio.playChime(false);
+    this.hud.showBanner({
+      title: `已传送 · ${label}`,
+      subtitle: `${this.city.getDistrictAt(x, z)} · 按 T 可切换昼夜光影`,
+      accent: '#38f7d9',
+    });
+  }
+
   private respawnCenter(): void {
     if (this.activeCar) {
       this.activeCar.chassisBody.setTranslation({ x: 32, y: 1.5, z: 16 }, true);
@@ -361,6 +442,23 @@ class VicePalmasGame {
     });
   }
 
+  private tryInteractShop(): boolean {
+    const nearShop = this.sandbox.findNearbyShop(this.charMgr.playerPos);
+    if (!nearShop) return false;
+    this.sandbox.interactWithShop(nearShop, this.activeCar, {
+      hp: this.charMgr.hp,
+      stamina: this.charMgr.stamina,
+      cycleOutfit: () => this.charMgr.cycleProtagonistOutfit(),
+      setHp: (v) => {
+        this.charMgr.hp = v;
+      },
+      setStamina: (v) => {
+        this.charMgr.stamina = v;
+      },
+    });
+    return true;
+  }
+
   private toggleEnterExit(): void {
     this.audio.unlock();
     if (this.activeCar) {
@@ -378,8 +476,18 @@ class VicePalmasGame {
       return;
     }
 
+    // If standing inside an on-foot interactive shop marker, pressing E interacts with the shop!
+    const nearShop = this.sandbox.findNearbyShop(this.charMgr.playerPos);
+    if (nearShop && !nearShop.requiresVehicle) {
+      this.tryInteractShop();
+      return;
+    }
+
     const nearest = this.vehicleMgr.findNearest(this.charMgr.playerPos, 5.6);
-    if (!nearest) return;
+    if (!nearest) {
+      if (nearShop) this.tryInteractShop();
+      return;
+    }
 
     this.activeCar = nearest;
     nearest.isPlayerControlled = true;
@@ -461,6 +569,7 @@ class VicePalmasGame {
       this.keys.add(e.code);
       if (e.code === 'Space') this.jumpQueued = true;
       if (e.code === 'KeyE' || e.code === 'KeyF') this.toggleEnterExit();
+      if (e.code === 'KeyB') this.tryInteractShop();
       if (e.code === 'KeyV') this.toggleSpawner();
       if (e.code === 'KeyG' && !this.activeCar) {
         const name = this.charMgr.switchProtagonist();
@@ -762,12 +871,14 @@ class VicePalmasGame {
     if (this.hudAcc >= 0.05) {
       this.hudAcc = 0;
       const near = this.activeCar ? null : this.vehicleMgr.findNearest(this.charMgr.playerPos, 5.6);
+      const nearShop = this.sandbox.findNearbyShop(this.charMgr.playerPos);
       this.hud.update(
         this.city,
         this.sandbox,
         this.nav,
         this.activeCar,
         near,
+        nearShop,
         this.charMgr.playerPos,
         this.charMgr.playerHeading,
         this.charMgr.hp,
@@ -825,9 +936,11 @@ class VicePalmasGame {
 
     const desiredPos = new THREE.Vector3(
       focus.x + Math.sin(this.camYaw) * cp * dist,
-      Math.max(1.0, focus.y + sp * dist + (this.activeCar ? 0.62 : 0.32)),
+      focus.y + sp * dist + (this.activeCar ? 0.62 : 0.32),
       focus.z + Math.cos(this.camYaw) * cp * dist
     );
+    const camGround = getSurfaceHeight(desiredPos.x, desiredPos.z);
+    desiredPos.y = Math.max(camGround + 1.1, desiredPos.y);
 
     const smooth = 1 - Math.exp(-dt * 11);
     this.camPos.lerp(desiredPos, smooth);
@@ -853,8 +966,16 @@ class VicePalmasGame {
       this.camera.position.set(cx, 5.2, cz);
       this.camera.lookAt(34, 2.2, 14);
       this.city.updateAtmosphere(dt * 0.08, new THREE.Vector3(34, 0, 14), this.camera.position, null);
+      if (++this.shadowFrameTick % 4 === 0 && this.renderer.shadowMap.enabled) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
     } else if (!this.isAnyModalOpen()) {
       this.stepSimulation(dt);
+      this.tuneResolution(dt);
+      // Throttle shadow map rebuild to 20Hz while rendering main pass at full 60Hz!
+      if (++this.shadowFrameTick % 3 === 0 && this.renderer.shadowMap.enabled) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
     }
 
     if (this.useBloom) this.composer.render();
@@ -866,6 +987,13 @@ class VicePalmasGame {
       getState: () => ({
         running: this.running,
         protagonist: this.charMgr.activeProtagonistName,
+        pos: {
+          x: +this.charMgr.playerPos.x.toFixed(1),
+          y: +this.charMgr.playerPos.y.toFixed(1),
+          z: +this.charMgr.playerPos.z.toFixed(1),
+        },
+        district: this.city.getDistrictAt(this.charMgr.playerPos.x, this.charMgr.playerPos.z),
+        hour: +this.city.hour.toFixed(2),
         camYaw: +this.camYaw.toFixed(3),
         camPitch: +this.camPitch.toFixed(3),
         mapOpen: this.mapOverlay.open,
@@ -873,6 +1001,28 @@ class VicePalmasGame {
         driving: this.activeCar?.spec.displayName ?? null,
         speedKmh: this.activeCar ? Math.round(this.activeCar.currentSpeedKmh) : 0,
       }),
+      setTime: (preset: 'sunset' | 'noon' | 'night' | 'dawn') => {
+        this.city.autoCycleTime = false;
+        this.city.setTimePreset(preset);
+      },
+      teleportTo: (x: number, z: number, camYaw?: number, camPitch = 0.2) => {
+        const gy = getSurfaceHeight(x, z);
+        if (this.activeCar) {
+          this.activeCar.chassisBody.setTranslation({ x, y: gy + 1.15, z }, true);
+          this.activeCar.chassisBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          this.activeCar.chassisBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        } else {
+          this.charMgr.teleportPlayer(new THREE.Vector3(x, gy + 1.15, z), (camYaw ?? 0) + Math.PI);
+        }
+        if (camYaw !== undefined) this.camYaw = camYaw;
+        this.camPitch = camPitch;
+        this.lastMouseMoveTime = performance.now() / 1000;
+        this.camPos.set(
+          x + Math.sin(this.camYaw) * Math.cos(this.camPitch) * 9,
+          gy + 3.2 + Math.sin(this.camPitch) * 6,
+          z + Math.cos(this.camYaw) * Math.cos(this.camPitch) * 9
+        );
+      },
     };
   }
 }

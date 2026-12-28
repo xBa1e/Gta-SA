@@ -648,3 +648,312 @@ export function createStorefrontPBR(
     emissiveMap: setup(cEmis, true),
   };
 }
+
+/**
+ * Tileable multi-octave cumulus cloud & water ripple noise texture (inspired by GTA 6 coastal atmosphere).
+ */
+export function createCloudNoiseTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 512);
+  let state = 6062026;
+  for (let cells = 4; cells <= 128; cells *= 2) {
+    const [layer, g] = makeCanvas(cells, cells);
+    for (let y = 0; y < cells; y++) {
+      for (let x = 0; x < cells; x++) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        const l = state >>> 24;
+        g.fillStyle = `rgb(${l},${l},${l})`;
+        g.fillRect(x, y, 1, 1);
+      }
+    }
+    ctx.globalAlpha = cells === 4 ? 1 : 1.55 / Math.sqrt(cells * 2);
+    const [tile, t] = makeCanvas(cells + 2, cells + 2);
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        t.drawImage(layer, i * cells + 1, j * cells + 1);
+      }
+    }
+    const step = 512 / cells;
+    ctx.drawImage(tile, -step, -step, 512 + 2 * step, 512 + 2 * step);
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  return map;
+}
+
+/**
+ * 360° distant Leonida / Vice City bayfront panoramic skyline texture.
+ * - Alpha: skyscraper silhouette
+ * - Red: concrete/glass facade luminance
+ * - Green: warm tungsten apartment/office interior lights
+ * - Blue: GTA 6 electric cyan/emerald/magenta rooftop neon crowns (matching Squalo reference!)
+ */
+export function createSkylinePanoramaTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(2048, 256);
+  ctx.clearRect(0, 0, 2048, 256);
+  const rand = seededNoise(3052026);
+
+  for (let layer = 0; layer < 2; layer++) {
+    for (let x = -8; x < c.width; ) {
+      const a = (x / c.width) * Math.PI * 2;
+      const w = Math.floor(8 + rand() * 24);
+      const cluster = 0.22 + 0.78 * Math.pow(Math.sin(a * 3.0 + 0.7), 2);
+      const h = Math.floor(14 + (54 + rand() * 142) * cluster * (layer ? 0.5 : 1));
+      const y = c.height - h;
+      const tone = Math.floor(layer ? 34 + rand() * 48 : 88 + rand() * 64);
+
+      ctx.fillStyle = `rgb(${tone},0,0)`;
+      ctx.fillRect(x, y, w, h);
+      ctx.fillRect(x + 2, y - 4, w * 0.56, 5);
+      if (h > 92) ctx.fillRect(x + w * 0.42, y - 16, 2, 16);
+
+      // Side shadow strip
+      ctx.fillStyle = 'rgba(28,0,0,0.45)';
+      ctx.fillRect(x + w * 0.68, y, w * 0.32, h);
+
+      // Glowing rooftop architectural crown (blue channel -> neon cyan/emerald/magenta in shader!)
+      if (!layer && h > 68 && rand() < 0.55) {
+        ctx.fillStyle = 'rgb(110,60,255)';
+        ctx.fillRect(x + 1, y - 2, w - 2, 4);
+        if (rand() < 0.4) {
+          ctx.fillRect(x + 2, y, 2, Math.min(28, h * 0.3));
+          ctx.fillRect(x + w - 4, y, 2, Math.min(28, h * 0.3));
+        }
+      }
+
+      // Warm window grid (green channel)
+      const stepY = rand() < 0.45 ? 4 : 6;
+      for (let j = y + 4; j < 254; j += stepY) {
+        for (let i = x + 2; i < x + w - 2; i += 4) {
+          if (rand() < 0.42) {
+            const gVal = Math.floor(155 + rand() * 100);
+            ctx.fillStyle = `rgba(120,${gVal},0,0.82)`;
+            ctx.fillRect(i, j, 2, 2);
+          }
+        }
+      }
+      x += w + Math.floor(rand() * 5);
+    }
+  }
+
+  const map = new THREE.CanvasTexture(c);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  return map;
+}
+
+/**
+ * Vertical Art Deco neon blade marquee sign (e.g. OCEAN, SURF, VICE, CLUB, PALM).
+ */
+export function createVerticalMarqueeTexture(name: string, neonHex: string): THREE.CanvasTexture {
+  const [c, g] = makeCanvas(128, 512);
+  g.fillStyle = '#151026';
+  g.fillRect(0, 0, 128, 512);
+
+  g.strokeStyle = neonHex;
+  g.lineWidth = 8;
+  g.strokeRect(8, 8, 112, 496);
+
+  g.shadowColor = neonHex;
+  g.shadowBlur = 20;
+  g.fillStyle = '#fff8ee';
+  g.font = '900 72px Impact, "Arial Black", sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  const chars = [...name];
+  chars.forEach((ch, idx) => {
+    g.fillText(ch, 64, 34 + ((idx + 0.5) * 444) / chars.length);
+  });
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Weathered coastal clapboard / timber plank texture for Leonida Key Stilt Safehouse,
+ * Vice Beach Lifeguard Tower, and Grassrivers Airboat Shack.
+ */
+export function createWoodPlankTexture(
+  renderer: THREE.WebGLRenderer,
+  baseHex: string,
+  grainHex: string,
+  horizontal = true
+): THREE.CanvasTexture {
+  const [c, g] = makeCanvas(512, 512);
+  const rand = seededNoise(baseHex.charCodeAt(1) * 997);
+  g.fillStyle = baseHex;
+  g.fillRect(0, 0, 512, 512);
+
+  const plankCount = 12;
+  const step = 512 / plankCount;
+  for (let i = 0; i < plankCount; i++) {
+    const shade = (rand() - 0.5) * 26;
+    g.fillStyle = shade > 0 ? `rgba(255,255,255,${(shade / 255).toFixed(3)})` : `rgba(0,0,0,${(-shade / 255).toFixed(3)})`;
+    if (horizontal) g.fillRect(0, i * step, 512, step);
+    else g.fillRect(i * step, 0, step, 512);
+
+    g.fillStyle = 'rgba(0,0,0,0.34)';
+    if (horizontal) g.fillRect(0, i * step, 512, 3);
+    else g.fillRect(i * step, 0, 3, 512);
+  }
+
+  // Coastal weathering & wood grain fibers
+  g.strokeStyle = grainHex;
+  g.globalAlpha = 0.25;
+  for (let i = 0; i < 420; i++) {
+    g.lineWidth = 1 + rand() * 1.5;
+    g.beginPath();
+    if (horizontal) {
+      const y = rand() * 512;
+      g.moveTo(0, y);
+      g.lineTo(512, y + (rand() - 0.5) * 6);
+    } else {
+      const x = rand() * 512;
+      g.moveTo(x, 0);
+      g.lineTo(x + (rand() - 0.5) * 6, 512);
+    }
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+
+  // Salt/peeling paint weathering near bottom
+  for (let i = 0; i < 1600; i++) {
+    const px = rand() * 512;
+    const py = rand() * 512;
+    g.fillStyle = rand() < 0.5 ? 'rgba(30,26,22,0.14)' : 'rgba(255,250,240,0.1)';
+    g.fillRect(px, py, 2 + rand() * 4, 2);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+/**
+ * Weathered corrugated steel shipping container texture for Port Gellhorn Harbor.
+ */
+export function createShippingContainerTexture(
+  renderer: THREE.WebGLRenderer,
+  baseHex: string,
+  code: string
+): THREE.CanvasTexture {
+  const [c, g] = makeCanvas(512, 256);
+  const rand = seededNoise(code.charCodeAt(0) * 131);
+  g.fillStyle = baseHex;
+  g.fillRect(0, 0, 512, 256);
+
+  // Vertical steel corrugation ribs
+  for (let x = 0; x < 512; x += 14) {
+    g.fillStyle = 'rgba(0,0,0,0.22)';
+    g.fillRect(x, 12, 5, 232);
+    g.fillStyle = 'rgba(255,255,255,0.12)';
+    g.fillRect(x + 5, 12, 3, 232);
+  }
+
+  // Structural corner frame & rust streaks
+  g.strokeStyle = 'rgba(15,18,24,0.6)';
+  g.lineWidth = 14;
+  g.strokeRect(7, 7, 498, 242);
+
+  for (let i = 0; i < 65; i++) {
+    g.fillStyle = `rgba(92,44,18,${(0.12 + rand() * 0.22).toFixed(2)})`;
+    g.fillRect(rand() * 500, rand() * 230, 8 + rand() * 24, 10 + rand() * 40);
+  }
+
+  g.font = '900 40px Impact, "Arial Black", sans-serif';
+  g.fillStyle = 'rgba(255,255,255,0.85)';
+  g.fillText(code, 34, 92);
+  g.font = '700 18px ui-monospace, monospace';
+  g.fillText('PORT GELLHORN · LEONIDA CARGO', 34, 124);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+/**
+ * Vintage Starlet Motel neon sign texture (inspired by Port_Gellhorn_01.jpg!).
+ */
+export function createMotelSignTexture(): THREE.CanvasTexture {
+  const [c, g] = makeCanvas(512, 320);
+  g.fillStyle = '#18242c';
+  g.fillRect(0, 0, 512, 320);
+
+  // Golden arrow border studded with marquee bulbs
+  g.strokeStyle = '#ffcf5c';
+  g.lineWidth = 10;
+  g.strokeRect(16, 22, 480, 198);
+
+  for (let x = 24; x <= 488; x += 22) {
+    g.fillStyle = '#fff7cc';
+    g.beginPath();
+    g.arc(x, 22, 4, 0, Math.PI * 2);
+    g.arc(x, 220, 4, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  g.shadowColor = '#ffe484';
+  g.shadowBlur = 18;
+  g.font = 'italic 700 68px Georgia, serif';
+  g.fillStyle = '#fff8dc';
+  g.textAlign = 'center';
+  g.fillText('Starlet', 256, 104);
+
+  g.font = '900 66px "Arial Black", Impact, sans-serif';
+  g.fillStyle = '#ffdf78';
+  g.fillText('MOTEL', 256, 184);
+
+  // Red VACANCY neon sub-box
+  g.shadowColor = '#ff384c';
+  g.shadowBlur = 16;
+  g.fillStyle = '#220b10';
+  g.fillRect(36, 240, 186, 56);
+  g.strokeStyle = '#ff3b4e';
+  g.lineWidth = 4;
+  g.strokeRect(36, 240, 186, 56);
+  g.font = '800 30px system-ui, sans-serif';
+  g.fillStyle = '#ff5a6c';
+  g.fillText('VACANCY', 129, 278);
+
+  // Pool & WiFi plaque
+  g.shadowBlur = 0;
+  g.fillStyle = '#e2e8f0';
+  g.fillRect(244, 246, 232, 44);
+  g.font = '900 24px system-ui, sans-serif';
+  g.fillStyle = '#1e293b';
+  g.fillText('POOL & WIFI', 360, 276);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * High-contrast sunlit coral/emerald lily-pad & swamp foliage cluster texture for Grassrivers.
+ */
+export function createSawgrassTexture(): THREE.CanvasTexture {
+  const [c, g] = makeCanvas(256, 256);
+  g.clearRect(0, 0, 256, 256);
+  const rand = seededNoise(44109);
+  for (let i = 0; i < 28; i++) {
+    const bx = 26 + rand() * 204;
+    const tipX = bx + (rand() - 0.5) * 76;
+    const tipY = 12 + rand() * 90;
+    const grad = g.createLinearGradient(bx, 256, tipX, tipY);
+    grad.addColorStop(0, '#2a421e');
+    grad.addColorStop(0.55, '#5b7a2e');
+    grad.addColorStop(1, '#9fb348');
+    g.strokeStyle = grad;
+    g.lineWidth = 4 + rand() * 5;
+    g.beginPath();
+    g.moveTo(bx, 256);
+    g.quadraticCurveTo((bx + tipX) * 0.5, 130, tipX, tipY);
+    g.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}

@@ -1,9 +1,19 @@
 import { VEHICLE_SPECS } from '../entities/VehicleManager';
 import { ROAD_COORDS, type CityBuilder } from '../world/CityBuilder';
+import {
+  BOARDWALK_END_X,
+  BOARDWALK_START_X,
+  BOARDWALK_Z,
+  CAUSEWAY_END_X,
+  CAUSEWAY_START_X,
+  CAUSEWAY_Z,
+  MOUNTAIN_ROAD_SAMPLES,
+} from '../world/TerrainHeight';
 import type { SandboxBanner, SandboxSystem } from '../systems/SandboxSystem';
 import type { NavigationSystem } from '../systems/NavigationSystem';
 import type {
   QualityPreset,
+  ShopZone,
   TimePreset,
   VehicleInstance,
   VehicleKind,
@@ -195,6 +205,7 @@ export class HUD {
     nav: NavigationSystem,
     activeCar: VehicleInstance | null,
     nearestCar: VehicleInstance | null,
+    nearbyShop: ShopZone | null,
     playerPos: { x: number; z: number },
     playerHeading: number,
     playerHp: number,
@@ -239,9 +250,15 @@ export class HUD {
 
       this.btnEnter.innerHTML = '<kbd>E</kbd> 下车';
       this.btnFlip.hidden = false;
-      this.interactPrompt.hidden = activeCar.flippedTimer < 1.2;
       if (activeCar.flippedTimer >= 1.2) {
+        this.interactPrompt.hidden = false;
         this.interactPrompt.innerHTML = '车辆翻覆 · 按 <kbd>U</kbd> 一键扶正';
+      } else if (nearbyShop && nearbyShop.id !== 'pay_n_spray') {
+        this.interactPrompt.hidden = false;
+        const priceTag = nearbyShop.cost > 0 ? `$${nearbyShop.cost}` : '免费';
+        this.interactPrompt.innerHTML = `按 <kbd>B</kbd> ${nearbyShop.shortLabel} · ${nearbyShop.name} (${priceTag})`;
+      } else {
+        this.interactPrompt.hidden = true;
       }
 
       this.barHp.style.width = `${Math.max(0, playerHp)}%`;
@@ -251,7 +268,13 @@ export class HUD {
       this.speedoEl.hidden = true;
       this.btnFlip.hidden = true;
       this.btnEnter.innerHTML = '<kbd>E</kbd> 上车';
-      if (nearestCar) {
+      if (nearbyShop) {
+        this.interactPrompt.hidden = false;
+        const priceTag = nearbyShop.cost > 0 ? `$${nearbyShop.cost}` : '免费';
+        this.interactPrompt.innerHTML = nearbyShop.requiresVehicle
+          ? `${nearbyShop.name}（请驾车驶入）`
+          : `按 <kbd>E</kbd> 进入 ${nearbyShop.name} (${priceTag})`;
+      } else if (nearestCar) {
         this.interactPrompt.hidden = false;
         this.interactPrompt.innerHTML = `按 <kbd>E</kbd> 驾驶 ${nearestCar.spec.displayName}`;
       } else {
@@ -307,7 +330,7 @@ export class HUD {
     const scale = 1.05;
 
     ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#0c1524';
+    ctx.fillStyle = '#082640';
     ctx.fillRect(0, 0, W, H);
 
     ctx.save();
@@ -315,20 +338,70 @@ export class HUD {
     ctx.rotate(playerHeading - Math.PI);
     ctx.translate(-playerPos.x * scale, -playerPos.z * scale);
 
-    ctx.fillStyle = '#0b3d5c';
-    ctx.fillRect(245 * scale, -320 * scale, 220 * scale, 640 * scale);
-    ctx.fillStyle = '#6f5f43';
-    ctx.fillRect(190 * scale, -260 * scale, 58 * scale, 520 * scale);
+    // Mount Kalaga Mountains (North)
+    ctx.fillStyle = '#1e4228';
+    ctx.beginPath();
+    ctx.ellipse(-40 * scale, -265 * scale, 275 * scale, 108 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Grassrivers Wetlands (West)
+    ctx.fillStyle = '#163326';
+    ctx.fillRect(-345 * scale, -60 * scale, 152 * scale, 285 * scale);
+    // Port Gellhorn Concrete Harbor (South)
+    ctx.fillStyle = '#2a3340';
+    ctx.fillRect(-200 * scale, 196 * scale, 398 * scale, 82 * scale);
+    // Vice Beach Sand + Leonida Key Island (East)
+    ctx.fillStyle = '#8b7959';
+    ctx.fillRect(192 * scale, -205 * scale, 48 * scale, 412 * scale);
+    ctx.beginPath();
+    ctx.ellipse(392 * scale, 36 * scale, 68 * scale, 94 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#21523c';
+    ctx.beginPath();
+    ctx.ellipse(392 * scale, 36 * scale, 50 * scale, 70 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Urban Core Landmass
+    ctx.fillStyle = '#131d2d';
+    ctx.fillRect(-196 * scale, -196 * scale, 392 * scale, 392 * scale);
 
     ctx.strokeStyle = '#33465e';
-    ctx.lineWidth = 16 * scale;
+    ctx.lineWidth = 15 * scale;
     ctx.beginPath();
     for (const r of ROAD_COORDS) {
-      ctx.moveTo(r * scale, -225 * scale);
-      ctx.lineTo(r * scale, 225 * scale);
-      ctx.moveTo(-225 * scale, r * scale);
-      ctx.lineTo(196 * scale, r * scale);
+      ctx.moveTo(r * scale, -194 * scale);
+      ctx.lineTo(r * scale, 194 * scale);
+      ctx.moveTo(-194 * scale, r * scale);
+      ctx.lineTo(194 * scale, r * scale);
     }
+    for (const r of [-108, -36, 36, 108]) {
+      ctx.moveTo(r * scale, 194 * scale);
+      ctx.lineTo(r * scale, 248 * scale);
+    }
+    ctx.moveTo(-178 * scale, 248 * scale);
+    ctx.lineTo(178 * scale, 248 * scale);
+    ctx.stroke();
+
+    // Winding Mountain Road, Grassrivers Boardwalk & Neon Causeway Bridge
+    ctx.strokeStyle = '#5a697c';
+    ctx.lineWidth = 11 * scale;
+    ctx.beginPath();
+    MOUNTAIN_ROAD_SAMPLES.forEach((pt, idx) => {
+      if (idx === 0) ctx.moveTo(pt.x * scale, pt.z * scale);
+      else ctx.lineTo(pt.x * scale, pt.z * scale);
+    });
+    ctx.stroke();
+
+    ctx.strokeStyle = '#a37e58';
+    ctx.lineWidth = 9 * scale;
+    ctx.beginPath();
+    ctx.moveTo(BOARDWALK_START_X * scale, BOARDWALK_Z * scale);
+    ctx.lineTo(BOARDWALK_END_X * scale, BOARDWALK_Z * scale);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ff38d6';
+    ctx.lineWidth = 13 * scale;
+    ctx.beginPath();
+    ctx.moveTo(CAUSEWAY_START_X * scale, CAUSEWAY_Z * scale);
+    ctx.lineTo(CAUSEWAY_END_X * scale, CAUSEWAY_Z * scale);
     ctx.stroke();
 
     for (const b of city.footprints) {
@@ -361,9 +434,24 @@ export class HUD {
       ctx.fill();
     }
 
-    ctx.fillStyle = '#38f7d9';
-    for (const g of city.garages) {
-      ctx.fillRect(g.x * scale - 6, g.z * scale - 6, 12, 12);
+    // Interactive Shops on Corner Radar (color-coded upright icon circles!)
+    for (const shop of city.shops) {
+      ctx.save();
+      ctx.translate(shop.x * scale, shop.z * scale);
+      ctx.rotate(Math.PI - playerHeading);
+      ctx.fillStyle = shop.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = '#08101c';
+      ctx.font = '900 10px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(shop.iconChar, 0, 0.5);
+      ctx.restore();
     }
 
     for (const v of vehicles) {

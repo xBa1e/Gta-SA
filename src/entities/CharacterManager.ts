@@ -3,6 +3,15 @@ import type RAPIER from '@dimforge/rapier3d-compat';
 import type { AssetLoader, CharacterOutfitStyle, HumanAnimKey } from '../assets/AssetLoader';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { ControlsState, VehicleInstance } from '../types';
+import {
+  WATER_LEVEL,
+  WORLD_MAX_X,
+  WORLD_MAX_Z,
+  WORLD_MIN_X,
+  WORLD_MIN_Z,
+  getSurfaceHeight,
+  getTerrainHeight,
+} from '../world/TerrainHeight';
 
 type NPCRoutine = 'stroll' | 'chat' | 'jog' | 'dance';
 
@@ -62,6 +71,16 @@ export class CharacterManager {
   private playerVisible = true;
 
   public peds: LivingNPC[] = [];
+  private pedFrameTick = 0;
+  private outfitIdx = 0;
+
+  private readonly PROTAG_OUTFITS: Array<{ name: string; top: number; bottom: number; shoe: number }> = [
+    { name: '迈阿密默认原装', top: 0xffffff, bottom: 0xffffff, shoe: 0xffffff },
+    { name: '海洋大道珊瑚潮牌', top: 0xff5e8a, bottom: 0x1e293b, shoe: 0xf8fafc },
+    { name: '午夜街头机能黑', top: 0x1e2430, bottom: 0x334155, shoe: 0x38f7d9 },
+    { name: '莱奥尼达海青休闲', top: 0x14b8a6, bottom: 0xf1f5f9, shoe: 0xfbbf24 },
+    { name: '夕阳暖金度假风', top: 0xf59e0b, bottom: 0x1e3a5f, shoe: 0xf8fafc },
+  ];
 
   constructor(
     private scene: THREE.Scene,
@@ -74,14 +93,9 @@ export class CharacterManager {
   }
 
   public init(): void {
-    // 1. Build GTA 6 style dual realistic human protagonists (Jason & Lucia — NO sci-fi armor!)
-    const jason = this.buildProtagonist('jason', 'Jason · 迈阿密青年', {
-      topColor: 0x1e293b,
-      bottomColor: 0x2a4365,
-      shoeColor: 0xf8fafc,
-      hideHat: true,
-    });
-    const lucia = this.buildProtagonist('lucia', 'Lucia · 都市女主');
+    // 1. Dual realistic normal-proportioned adult human protagonists (Jason default + Lucia on G!)
+    const jason = this.buildProtagonist('jason', 'Jason · 迈阿密男主');
+    const lucia = this.buildProtagonist('lucia', 'Lucia · 莱奥尼达女主');
     lucia.group.visible = false;
 
     this.protagonists = [jason, lucia];
@@ -91,35 +105,30 @@ export class CharacterManager {
     this.playerCollider = ctrl.collider;
     this.playerController = ctrl.controller;
 
-    // 2. Spawn 24 diverse living Vice City citizens with GTA 6 routines!
+    // 2. Spawn 16 diverse living Vice City citizens (distance-culled for 60 FPS!)
     const streetOutfits: CharacterOutfitStyle[] = [
-      { topColor: 0xff6b8b, bottomColor: 0xf1f5f9, shoeColor: 0xffffff, hideHat: true }, // Miami coral shirt
-      { topColor: 0x2dd4bf, bottomColor: 0x1e293b, shoeColor: 0xe2e8f0, hideHat: true }, // Seafoam tropical tee
-      { topColor: 0xfbbf24, bottomColor: 0x334155, shoeColor: 0x1e293b, hideHat: false }, // Sunset amber polo
-      { topColor: 0xf8fafc, bottomColor: 0x3b82f6, shoeColor: 0xf8fafc, hideHat: true }, // White tee + denim
-      { topColor: 0x18181b, bottomColor: 0x475569, shoeColor: 0xf43f5e, hideHat: true }, // Black streetwear
-      { topColor: 0x818cf8, bottomColor: 0x1e293b, shoeColor: 0xf8fafc, hideHat: false }, // Pastel lavender
+      { topColor: 0xff6b8b, bottomColor: 0xf1f5f9, shoeColor: 0xffffff },
+      { topColor: 0x2dd4bf, bottomColor: 0x1e293b, shoeColor: 0xe2e8f0 },
+      { topColor: 0xfbbf24, bottomColor: 0x334155, shoeColor: 0x1e293b },
+      { topColor: 0xf8fafc, bottomColor: 0x3b82f6, shoeColor: 0xf8fafc },
+      { topColor: 0x18181b, bottomColor: 0x475569, shoeColor: 0xf43f5e },
+      { topColor: 0x818cf8, bottomColor: 0x1e293b, shoeColor: 0xf8fafc },
     ];
 
-    // (a) Sidewalk Strollers around Downtown & Ocean Drive (mix of Jason & Lucia civilian rigs!)
     const strollBlocks: Array<[number, number]> = [
       [0, 0],
       [72, 0],
+      [144, 0],
       [72, 72],
       [0, -72],
       [-72, 0],
-      [144, 0],
-      [144, 72],
-      [-72, 72],
-      [72, -72],
-      [0, 72],
     ];
     for (let i = 0; i < strollBlocks.length; i++) {
       const [bx, bz] = strollBlocks[i];
       const useLucia = i % 2 === 1;
       this.spawnNPC(
         useLucia ? 'lucia' : 'jason',
-        useLucia ? undefined : streetOutfits[i % streetOutfits.length],
+        streetOutfits[i % streetOutfits.length],
         'stroll',
         bx,
         bz,
@@ -129,48 +138,48 @@ export class CharacterManager {
       );
     }
 
-    // (b) GTA 6 Street Conversations (pairs of real citizens chatting outside Ocean Drive cafes & plazas!)
     const chatPairs: Array<[number, number, number]> = [
-      [25.2, 16, Math.PI * 0.5], // Right near player start!
-      [46.8, -12, -Math.PI * 0.5],
-      [97.2, 24, Math.PI * 0.3],
-      [118.8, 42, -Math.PI * 0.7],
+      [25.2, 16, Math.PI * 0.5],
+      [140, 22, Math.PI * 0.2],
+      [212, 58, Math.PI * 0.45],
+      [388, 26, -Math.PI * 0.4],
     ];
     for (let i = 0; i < chatPairs.length; i++) {
       const [cx, cz, baseYaw] = chatPairs[i];
       const ox = Math.sin(baseYaw) * 0.72;
       const oz = Math.cos(baseYaw) * 0.72;
       this.spawnStaticRoutineNPC('jason', streetOutfits[(i * 2) % streetOutfits.length], 'chat', cx - ox, cz - oz, baseYaw);
-      this.spawnStaticRoutineNPC('lucia', undefined, 'chat', cx + ox, cz + oz, baseYaw + Math.PI);
+      this.spawnStaticRoutineNPC('lucia', streetOutfits[(i * 2 + 1) % streetOutfits.length], 'chat', cx + ox, cz + oz, baseYaw + Math.PI);
     }
 
-    // (c) Beachfront Boardwalk & Ocean Drive Joggers!
-    for (let j = 0; j < 4; j++) {
-      const isF = j % 2 === 0;
-      const npc = this.spawnNPC(
-        isF ? 'lucia' : 'jason',
-        isF ? undefined : streetOutfits[(j + 2) % streetOutfits.length],
-        'jog',
-        144,
-        j < 2 ? 0 : 72,
-        25.4,
-        j * 48,
-        3.9 + Math.random() * 0.5
-      );
-      this.switchNPCAnim(npc, 'run');
-    }
-
-    // (d) Vice Beach & Ocean Drive Club Dancers!
+    // Beach & Ocean Drive dancers
     const danceSpots: Array<[number, number, number, 'jason' | 'lucia']> = [
-      [194, 102, -Math.PI / 2, 'lucia'],
-      [194, 98, -Math.PI / 2, 'jason'],
-      [5, 22, 0.3, 'lucia'],
-      [120, 32, -Math.PI / 2, 'lucia'],
+      [214, 72, -Math.PI / 2, 'lucia'],
+      [152, 22, 0.1, 'lucia'],
     ];
     for (let i = 0; i < danceSpots.length; i++) {
       const [dx, dz, yaw, who] = danceSpots[i];
       this.spawnStaticRoutineNPC(who, streetOutfits[i % streetOutfits.length], 'dance', dx, dz, yaw);
     }
+  }
+
+  public cycleProtagonistOutfit(): string {
+    this.outfitIdx = (this.outfitIdx + 1) % this.PROTAG_OUTFITS.length;
+    const style = this.PROTAG_OUTFITS[this.outfitIdx];
+    const protag = this.protagonists[this.activeProtagIdx];
+    if (protag) {
+      protag.group.traverse((ch) => {
+        if (!(ch as THREE.Mesh).isMesh) return;
+        const m = ch as THREE.Mesh;
+        const n = (m.name || '').toLowerCase();
+        const mat = m.material as THREE.MeshStandardMaterial;
+        if (!mat || !mat.color) return;
+        if (n.includes('outfit_top')) mat.color.setHex(style.top);
+        else if (n.includes('outfit_bottom')) mat.color.setHex(style.bottom);
+        else if (n.includes('footwear')) mat.color.setHex(style.shoe);
+      });
+    }
+    return style.name;
   }
 
   private buildProtagonist(
@@ -235,6 +244,11 @@ export class CharacterManager {
     return npc;
   }
 
+  private npcGroundY(x: number, z: number): number {
+    if (Math.abs(x) <= 194 && Math.abs(z) <= 194) return 0.22;
+    return Math.max(WATER_LEVEL + 0.05, getSurfaceHeight(x, z));
+  }
+
   private spawnStaticRoutineNPC(
     who: 'jason' | 'lucia',
     outfit: CharacterOutfitStyle | undefined,
@@ -244,7 +258,8 @@ export class CharacterManager {
     yaw: number
   ): LivingNPC {
     const cloned = this.assets.cloneHuman(who, outfit);
-    cloned.group.position.set(x, 0.22, z);
+    const gy = this.npcGroundY(x, z);
+    cloned.group.position.set(x, gy, z);
     cloned.group.rotation.y = yaw;
     this.scene.add(cloned.group);
 
@@ -265,7 +280,7 @@ export class CharacterManager {
       actions,
       currentAnim: initAnim,
       routine,
-      pos: new THREE.Vector3(x, 0.22, z),
+      pos: new THREE.Vector3(x, gy, z),
       heading: yaw,
       blockX: x,
       blockZ: z,
@@ -369,9 +384,10 @@ export class CharacterManager {
     this.playerGrounded = this.playerController.computedGrounded();
 
     const cur = this.playerBody.translation();
-    const nx = THREE.MathUtils.clamp(cur.x + corrected.x, -220, 250);
-    const ny = Math.max(0.86, cur.y + corrected.y);
-    const nz = THREE.MathUtils.clamp(cur.z + corrected.z, -220, 220);
+    const nx = THREE.MathUtils.clamp(cur.x + corrected.x, WORLD_MIN_X + 16, WORLD_MAX_X - 16);
+    const nz = THREE.MathUtils.clamp(cur.z + corrected.z, WORLD_MIN_Z + 16, WORLD_MAX_Z - 16);
+    const minGroundY = Math.max(WATER_LEVEL - 0.15, getTerrainHeight(nx, nz)) + 0.84;
+    const ny = Math.max(minGroundY, cur.y + corrected.y);
 
     this.playerBody.setNextKinematicTranslation({ x: nx, y: ny, z: nz });
     this.playerPos.set(nx, ny, nz);
@@ -439,11 +455,25 @@ export class CharacterManager {
     hornActive: boolean,
     onPedHit: (pos: THREE.Vector3) => void
   ): void {
+    this.pedFrameTick++;
     const carPos = activeCar ? activeCar.chassisBody.translation() : null;
     const carSpd = activeCar ? Math.abs(activeCar.currentSpeedKmh) : 0;
 
-    for (const p of this.peds) {
-      p.mixer.update(dt);
+    for (let idx = 0; idx < this.peds.length; idx++) {
+      const p = this.peds[idx];
+      const distSq = (p.pos.x - this.playerPos.x) ** 2 + (p.pos.z - this.playerPos.z) ** 2;
+
+      // Distance cull far NPCs (>130m hidden, >55m skinning updated at 1/3 rate for 60 FPS!)
+      if (distSq > 130 * 130) {
+        p.group.visible = false;
+        continue;
+      }
+      p.group.visible = true;
+      if (distSq < 55 * 55) {
+        p.mixer.update(dt);
+      } else if ((this.pedFrameTick + idx) % 3 === 0) {
+        p.mixer.update(dt * 3);
+      }
 
       // Physics knockback & tumble if struck by fast vehicle
       if (p.knockY > 0 || p.knockVel.lengthSq() > 0.2) {
@@ -486,10 +516,12 @@ export class CharacterManager {
       if (p.panicTimer > 0) {
         p.panicTimer -= dt;
         this.switchNPCAnim(p, 'run');
-        p.pos.x = THREE.MathUtils.clamp(p.pos.x + p.fleeDir.x * 5.8 * dt, -210, 210);
-        p.pos.z = THREE.MathUtils.clamp(p.pos.z + p.fleeDir.z * 5.8 * dt, -210, 210);
+        p.pos.x = THREE.MathUtils.clamp(p.pos.x + p.fleeDir.x * 5.8 * dt, WORLD_MIN_X + 20, WORLD_MAX_X - 20);
+        p.pos.z = THREE.MathUtils.clamp(p.pos.z + p.fleeDir.z * 5.8 * dt, WORLD_MIN_Z + 20, WORLD_MAX_Z - 20);
         p.heading = lerpAngle(p.heading, Math.atan2(p.fleeDir.x, p.fleeDir.z), 1 - Math.exp(-dt * 10));
-        p.group.position.set(p.pos.x, 0.22, p.pos.z);
+        const gy = this.npcGroundY(p.pos.x, p.pos.z);
+        p.pos.y = gy;
+        p.group.position.set(p.pos.x, gy, p.pos.z);
         p.group.rotation.y = p.heading;
         continue;
       }

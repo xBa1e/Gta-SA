@@ -122,14 +122,17 @@
             <div id="mapGpsInfo"></div>
             <button id="btnClearGps" class="clear-gps-btn" disabled>清除导航点 (X)</button>
           </div>
-          <div class="lm-head">快速地标导航</div>
+          <div class="lm-head">可交互商店（点击定标 / 一键传送）</div>
+          <div id="shopList" class="lm-list"></div>
+          <div class="lm-head">全城地貌与地标</div>
           <div id="landmarkList" class="lm-list"></div>
           <div class="map-legend">
-            <span><i class="dot white"></i>玩家位置</span>
-            <span><i class="dot magenta"></i>GPS 终点</span>
-            <span><i class="dot cyan"></i>修车喷漆店</span>
-            <span><i class="dot orange"></i>特技跳台</span>
-            <span><i class="dot gold"></i>旗舰超跑</span>
+            <span><i class="dot white"></i>玩家</span>
+            <span><i class="dot magenta"></i>GPS终点</span>
+            <span><i class="dot cyan"></i>修车/改装</span>
+            <span><i class="dot pink"></i>服饰商店</span>
+            <span><i class="dot green"></i>快餐/咖啡</span>
+            <span><i class="dot orange"></i>防具/跳台</span>
           </div>
         </aside>
       </div>
@@ -158,9 +161,9 @@
       <div class="setting-group">
         <label>画质与后处理</label>
         <div class="seg" id="qualitySeg">
-          <button data-q="ultra" class="active">电影级 PBR + Bloom</button>
-          <button data-q="high">高清阴影</button>
-          <button data-q="fast">极速流畅</button>
+          <button data-q="ultra">电影级 Bloom</button>
+          <button data-q="high" class="active">流畅高清阴影</button>
+          <button data-q="fast">极速模式</button>
         </div>
       </div>
       <div class="setting-group">
@@ -182,7 +185,7 @@
       <div class="controls-help">
         <b>鼠标移动</b> 自由转动视角（无需按住左键） · <b>滚轮</b> 缩放<br />
         <b>M</b> 全屏地图与鼠标定点 GPS 导航 · <b>X</b> 清除导航 · <b>G</b> 切换 Jason / Lucia 主角<br />
-        <b>WASD</b> 移动/驾驶 · <b>E / F</b> 上下车/劫车 · <b>Space</b> 跳跃 / 手刹漂移 · <b>Shift</b> 冲刺 / 氮气<br />
+        <b>WASD</b> 移动/驾驶 · <b>E / F</b> 上下车/进店交互 · <b>B</b> 车内改装/商店交互 · <b>Space</b> 跳跃 / 漂移 · <b>Shift</b> 冲刺 / 氮气<br />
         <b>V</b> 召唤 7 款写实车 · <b>C</b> 切换视角 · <b>H</b> 鸣笛/警笛 · <b>T</b> 切换昼夜 · <b>U</b> 扶正
       </div>
       <div class="modal-actions">
@@ -199,7 +202,7 @@
       <div class="boot-tag">LEONIDA · VICE PALMAS OPEN WORLD</div>
       <h1>VICE <span>PALMAS</span></h1>
       <p class="boot-desc">
-        GTA 6 迈阿密霓虹美学 · 真人便装双主角（Jason &amp; Lucia）与活人市民 · 高精 PBR 实车与 Rapier3D 悬挂物理 · M 键全屏交互地图定点导航
+        GTA 6 莱奥尼达全地貌开放世界 · 海洋大道霓虹夜景 / 翡翠海湾与霓虹跨海大桥 / 卡拉加国家公园山地公路 / 草河沼泽湿地 / 格尔霍恩货运港 · Rapier3D 真物理悬挂 + M 键全图定点导航
       </p>
       <div id="loadTrack"><i id="loadFill"></i></div>
       <div id="bootStatus">正在初始化 Rapier3D 物理引擎与写实 3D 资产…</div>

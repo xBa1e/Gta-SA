@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { LANDMARKS, type CityBuilder } from '../world/CityBuilder';
+import { getSurfaceHeight } from '../world/TerrainHeight';
 import type { ParticleSystem } from '../world/Particles';
 import type { SoundEngine } from '../audio/SoundEngine';
 import type { VehicleManager } from '../entities/VehicleManager';
-import type { DestructibleProp, JobState, VehicleInstance } from '../types';
+import type { DestructibleProp, JobState, ShopZone, VehicleInstance } from '../types';
 
 export interface SandboxBanner {
   title: string;
@@ -191,8 +192,115 @@ export class SandboxSystem {
     const am = this.beaconArrow.material as THREE.MeshStandardMaterial;
     am.color.setHex(hex);
     am.emissive.setHex(hex);
-    this.beaconGroup.position.set(this.job.targetX, 0, this.job.targetZ);
+    const by = getSurfaceHeight(this.job.targetX, this.job.targetZ);
+    this.beaconGroup.position.set(this.job.targetX, by, this.job.targetZ);
     this.beaconGroup.visible = true;
+  }
+
+  public findNearbyShop(pos: { x: number; z: number }): ShopZone | null {
+    for (const shop of this.city.shops) {
+      if (Math.hypot(pos.x - shop.x, pos.z - shop.z) <= shop.radius) {
+        return shop;
+      }
+    }
+    return null;
+  }
+
+  public interactWithShop(
+    shop: ShopZone,
+    activeCar: VehicleInstance | null,
+    playerState: { hp: number; stamina: number; cycleOutfit: () => string; setHp: (v: number) => void; setStamina: (v: number) => void }
+  ): boolean {
+    if (shop.requiresVehicle && !activeCar) {
+      this.onBanner({
+        title: `${shop.name}`,
+        subtitle: '请先驾驶车辆驶入光圈内进行改装 / 喷漆',
+        accent: shop.color,
+      });
+      return false;
+    }
+    if (this.money < shop.cost) {
+      this.onBanner({
+        title: '余额不足',
+        subtitle: `${shop.shortLabel}需要 $${shop.cost}（可通过漂移、特技飞跃或按 R 竞速赚取）`,
+        accent: '#f43f5e',
+      });
+      return false;
+    }
+
+    this.money -= shop.cost;
+    this.audio.playChime(true);
+
+    if (shop.kind === 'respray' && activeCar) {
+      this.vehicles.repairAndRespray(activeCar);
+      this.wantedLevel = 0;
+      this.heatScore = 0;
+      this.onBanner({
+        title: "PAY 'N' SPRAY 喷漆完成！",
+        subtitle: '车辆满血修复 · 全新清漆改色 · 通缉警星已清空',
+        accent: shop.color,
+      });
+      return true;
+    }
+
+    if (shop.kind === 'customs' && activeCar) {
+      this.vehicles.tunePerformance(activeCar);
+      this.onBanner({
+        title: 'VICE AUTO CUSTOMS 改装升级！',
+        subtitle: `${activeCar.spec.displayName} 马力+15% · 极速提升至 ${activeCar.spec.maxSpeedKmh} km/h (-$${shop.cost})`,
+        accent: shop.color,
+      });
+      return true;
+    }
+
+    if (shop.kind === 'clothing') {
+      const outfitName = playerState.cycleOutfit();
+      this.onBanner({
+        title: 'VICE THREADS 换装成功！',
+        subtitle: `已切换造型：${outfitName} (-$${shop.cost})`,
+        accent: shop.color,
+      });
+      return true;
+    }
+
+    if (shop.kind === 'food') {
+      playerState.setHp(100);
+      playerState.setStamina(100);
+      this.onBanner({
+        title: 'BURGER SHOT 能量补满！',
+        subtitle: `生命值与体力已恢复至 100% (-$${shop.cost})`,
+        accent: shop.color,
+      });
+      return true;
+    }
+
+    if (shop.kind === 'gear') {
+      playerState.setHp(100);
+      if (this.wantedLevel > 0) {
+        this.wantedLevel = Math.max(0, this.wantedLevel - 1);
+        this.heatScore = Math.max(0, this.heatScore - 50);
+      }
+      this.onBanner({
+        title: 'LEONIDA GEAR 防具补给完成！',
+        subtitle: `凯夫拉护甲已满血 · 降低通缉热度 (-$${shop.cost})`,
+        accent: shop.color,
+      });
+      return true;
+    }
+
+    if (shop.kind === 'cafe') {
+      playerState.setHp(100);
+      playerState.setStamina(100);
+      if (activeCar) activeCar.hp = activeCar.maxHp;
+      this.onBanner({
+        title: 'KEYS 滨海咖啡补给！',
+        subtitle: `生命体力已恢复至 100%${activeCar ? ' · 爱车顺带检修完毕' : ''} (-$${shop.cost})`,
+        accent: shop.color,
+      });
+      return true;
+    }
+
+    return false;
   }
 
   public update(dt: number, activeCar: VehicleInstance | null): void {
