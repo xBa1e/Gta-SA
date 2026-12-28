@@ -469,6 +469,9 @@ export class CityBuilder {
 
     // Exact Rapier3D static trimesh physics collider matching EVERY mountain, slope, beach, and island!
     this.physics.createTerrainTrimesh(terrainGeo, 1.0);
+    // Dedicated seamless flat cuboid collider across the urban basin [-196..196] at y=+0.002
+    // so 250 km/h supercar wheels NEVER snag on internal trimesh triangle edges on city avenues!
+    this.physics.createStaticBox(0, -0.498, 0, 196, 0.5, 196, 0, 0, 1.0);
     // Deep submarine safety catch plane below seabed so nothing ever drops to -Infinity
     this.physics.createStaticBox(centerX, -5.5, centerZ, width * 0.6, 1.0, depth * 0.6);
 
@@ -2430,7 +2433,12 @@ export class CityBuilder {
     dt: number,
     focusPos: THREE.Vector3,
     camPos: THREE.Vector3,
-    activeCarTransform: { pos: THREE.Vector3; forward: THREE.Vector3; right: THREE.Vector3 } | null
+    activeCarTransform: {
+      pos: THREE.Vector3;
+      forward: THREE.Vector3;
+      right: THREE.Vector3;
+      headlightsBroken?: boolean;
+    } | null
   ): void {
     this.storm.update(this.weather, camPos, focusPos);
     const { cloud, flash, rain } = this.weather;
@@ -2534,9 +2542,12 @@ export class CityBuilder {
     }
 
     const hlOn = !!activeCarTransform && (this.nightFactor > 0.18 || sunset > 0.35 || rain > .12);
-    const hlIntensity = hlOn ? 52 * Math.max(this.nightFactor, sunset * 0.48, rain*.86) : 0;
-    this.headlightLeft.intensity = hlIntensity;
-    this.headlightRight.intensity = hlIntensity;
+    const broken = !!activeCarTransform?.headlightsBroken;
+    const baseHl = hlOn ? 52 * Math.max(this.nightFactor, sunset * 0.48, rain * 0.86) : 0;
+    // When front headlights are shattered, left beam dies and right beam flickers weakly!
+    const flicker = broken ? (Math.sin(t * 28) > 0.35 ? 0.32 : 0.04) : 1.0;
+    this.headlightLeft.intensity = broken ? 0 : baseHl;
+    this.headlightRight.intensity = baseHl * flicker;
     if (hlOn && activeCarTransform) {
       const { pos, forward, right } = activeCarTransform;
       const base = pos.clone().addScaledVector(forward, 2.2);

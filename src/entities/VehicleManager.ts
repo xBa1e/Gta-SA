@@ -12,6 +12,11 @@ import {
   getSurfaceHeight,
   getTerrainHeight,
 } from '../world/TerrainHeight';
+import {
+  VehicleDamageSystem,
+  createInitialDamageState,
+  type DamageReport,
+} from './VehicleDamage';
 import type { ControlsState, VehicleInstance, VehicleKind, VehicleSpec } from '../types';
 
 export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
@@ -206,22 +211,35 @@ const VICE_PAINT_PALETTE = [
 ];
 
 export interface VehicleCallbacks {
-  onImpact: (car: VehicleInstance, deltaSpeed: number, point: THREE.Vector3) => void;
+  onImpact: (car: VehicleInstance, deltaSpeed: number, point: THREE.Vector3, report: DamageReport) => void;
   onStuntLanded: (car: VehicleInstance, airTime: number, distance: number, flips: number) => void;
 }
 
 export class VehicleManager {
   public vehicles: VehicleInstance[] = [];
+  public damageSystem: VehicleDamageSystem;
   private nextId = 1;
   private prevVelMap = new Map<number, THREE.Vector3>();
   private bodyMaterialsMap = new Map<number, THREE.MeshPhysicalMaterial[]>();
+  private impactCooldownMap = new Map<number, number>();
+
+  // Scratch vectors to avoid per-frame allocations
+  private tmpQ = new THREE.Quaternion();
+  private tmpCurrPos = new THREE.Vector3();
+  private tmpFwd = new THREE.Vector3();
+  private tmpRight = new THREE.Vector3();
+  private tmpUp = new THREE.Vector3();
+  private tmpVel = new THREE.Vector3();
+  private tmpDeltaVel = new THREE.Vector3();
 
   constructor(
     private scene: THREE.Scene,
     private assets: AssetLoader,
     private physics: PhysicsWorld,
     private particles: ParticleSystem
-  ) {}
+  ) {
+    this.damageSystem = new VehicleDamageSystem(scene, physics, particles);
+  }
 
   public spawnInitialFleet(): void {
     // Showcase realistic Vice City fleet parked across Ocean Drive, Pegassi Residences & outer Leonida biomes!
@@ -229,25 +247,19 @@ export class VehicleManager {
     this.spawnVehicle('concept_gt', new THREE.Vector3(40.2, 1.0, 9), 0, 0x06b6d4, false);
     this.spawnVehicle('rally_coupe', new THREE.Vector3(24, 1.0, 27), Math.PI * 0.5, 0xf5b716, false);
     this.spawnVehicle('police', new THREE.Vector3(-31.8, 1.0, 12), Math.PI, 0x111827, false);
-    // Pearl White Grotti Cheetah outside Pegassi Residences Rotunda (ULTIMATE_EDITION_GROTTI_CHEETAH_01.jpg!)
     this.spawnVehicle('ferrari', new THREE.Vector3(88, 0.95, 22), Math.PI * 0.72, 0xf8fafc, false);
-    // Vintage Vice Yellow Coupe outside Ocean View Hotel (VAPID_STANIER_01.jpg!)
     this.spawnVehicle('rally_coupe', new THREE.Vector3(144, 1.0, 29), Math.PI * 0.5, 0xf5b716, false);
     this.spawnVehicle('drift_spider', new THREE.Vector3(104, 0.95, 22), Math.PI, 0xff3b8d, false);
     this.spawnVehicle('rally_coupe', new THREE.Vector3(-138, 1.05, -56), 0, 0x10b981, false);
     this.spawnVehicle('taxi', new THREE.Vector3(104, 1.0, -18), Math.PI, 0xf5b716, false);
     this.spawnVehicle('ferrari', new THREE.Vector3(186, 0.95, 108), Math.PI / 2, 0xffb300, false);
 
-    // Outer Leonida Biomes Fleet!
-    // 1. Classic retro collector car parked under Leonida Key Stilt Safehouse (SAFEHOUSE_VEHICLES_01.jpg!)
+    // Outer Leonida Biomes Fleet
     const keyY = getTerrainHeight(386, 20) + 1.05;
     this.spawnVehicle('rally_coupe', new THREE.Vector3(386, keyY, 20), Math.PI * 0.85, 0xf59e0b, false);
-    // 2. Rally off-roader parked at Mount Kalaga Scenic Summit Overlook!
     const mtnY = getTerrainHeight(-82, -296) + 1.1;
     this.spawnVehicle('rally_coupe', new THREE.Vector3(-82, mtnY, -296), 0.15, 0x10b981, false);
-    // 3. Vintage collector coupe outside Port Gellhorn Starlet Motel (Port_Gellhorn_01.jpg!)
     this.spawnVehicle('classic_gt', new THREE.Vector3(-128, 1.15, 241), Math.PI * 0.35, 0x0d9488, false);
-    // 4. Muscle car ready at Grassrivers Swamp Boardwalk entrance
     this.spawnVehicle('rally_coupe', new THREE.Vector3(-198, 1.45, 108), -Math.PI / 2, 0xf97316, false);
 
     // Cruising AI photorealistic traffic (5 well-spaced sleek cars to keep FPS silky!)
@@ -292,6 +304,9 @@ export class VehicleManager {
     const id = this.nextId++;
     this.prevVelMap.set(id, new THREE.Vector3());
     this.bodyMaterialsMap.set(id, built.bodyMaterials);
+    this.impactCooldownMap.set(id, 0);
+
+    const qInit = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
 
     const instance: VehicleInstance = {
       id,
@@ -302,11 +317,17 @@ export class VehicleManager {
       controller,
       wheels: built.wheels,
       tailMaterials: built.tailMaterials,
+      headlightMaterials: built.headlightMaterials,
+      glassMaterials: built.glassMaterials,
+      deformTargets: built.deformTargets,
       headlightMeshes: [],
       sirenBar,
       paintColor: color,
       hp: 100,
       maxHp: 100,
+      damage: createInitialDamageState(),
+      prevPos: pos.clone(),
+      prevQuat: qInit,
       isPlayerControlled: false,
       isAI,
       isPoliceChaser: false,
@@ -395,23 +416,44 @@ export class VehicleManager {
     return best;
   }
 
+  public repairOnly(car: VehicleInstance): void {
+    const mats = this.bodyMaterialsMap.get(car.id) ?? [];
+    this.damageSystem.repairVehicle(car, mats);
+  }
+
   public repairAndRespray(car: VehicleInstance): number {
-    car.hp = car.maxHp;
     const nextColor = VICE_PAINT_PALETTE[Math.floor(Math.random() * VICE_PAINT_PALETTE.length)];
     car.paintColor = nextColor;
     const mats = this.bodyMaterialsMap.get(car.id) ?? [];
-    for (const m of mats) m.color.setHex(nextColor);
+    this.damageSystem.repairVehicle(car, mats);
     return nextColor;
   }
 
   public tunePerformance(car: VehicleInstance): void {
-    car.hp = car.maxHp;
     car.spec = {
       ...car.spec,
       engineForce: Math.min(24000, Math.round(car.spec.engineForce * 1.15)),
       maxSpeedKmh: Math.min(310, Math.round(car.spec.maxSpeedKmh + 22)),
     };
     this.repairAndRespray(car);
+  }
+
+  public applySimulatedCrash(car: VehicleInstance, intensity = 16, localDir = new THREE.Vector3(0, 0, -1)): DamageReport {
+    const rot = car.chassisBody.rotation();
+    this.tmpQ.set(rot.x, rot.y, rot.z, rot.w);
+    const worldDelta = localDir.clone().normalize().multiplyScalar(intensity).applyQuaternion(this.tmpQ);
+    const mats = this.bodyMaterialsMap.get(car.id) ?? [];
+    return this.damageSystem.applyCollisionDamage(car, intensity, worldDelta, mats);
+  }
+
+  public snapInterpolation(car: VehicleInstance): void {
+    const tr = car.chassisBody.translation();
+    const rot = car.chassisBody.rotation();
+    car.prevPos.set(tr.x, tr.y, tr.z);
+    car.prevQuat.set(rot.x, rot.y, rot.z, rot.w);
+    car.root.position.copy(car.prevPos);
+    car.root.quaternion.copy(car.prevQuat);
+    this.prevVelMap.get(car.id)?.set(0, 0, 0);
   }
 
   public flipUpright(car: VehicleInstance): void {
@@ -426,6 +468,7 @@ export class VehicleManager {
     car.chassisBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
     car.chassisBody.setLinvel({ x: 0, y: 1.5, z: 0 }, true);
     car.flippedTimer = 0;
+    this.snapInterpolation(car);
   }
 
   public toggleSiren(car: VehicleInstance): boolean {
@@ -434,21 +477,18 @@ export class VehicleManager {
     return car.sirenBar.active;
   }
 
-  public updatePhysicsAndVisuals(
-    dt: number,
+  /**
+   * PHASE 1 (Runs strictly inside the fixed 1/60s physics accumulator BEFORE physics.step):
+   * Snapshots pre-step transforms for smooth visual interpolation, updates Rapier raycast vehicle
+   * controls, applies damage-aware engine degradation & capped downforce.
+   */
+  public stepPhysics(
+    fixedDt: number,
     activeCar: VehicleInstance | null,
     controls: ControlsState,
     playerPos: THREE.Vector3,
-    wantedLevel: number,
-    callbacks: VehicleCallbacks
+    wantedLevel: number
   ): void {
-    const now = performance.now() * 0.001;
-    const tmpQ = new THREE.Quaternion();
-    const tmpFwd = new THREE.Vector3();
-    const tmpRight = new THREE.Vector3();
-    const tmpUp = new THREE.Vector3();
-    const tmpVel = new THREE.Vector3();
-
     for (const v of this.vehicles) {
       if (v.spec.kind === 'police' && v !== activeCar) {
         v.isPoliceChaser = wantedLevel > 0;
@@ -462,29 +502,32 @@ export class VehicleManager {
       const spec = car.spec;
 
       const tr = body.translation();
+      const rot = body.rotation();
       const lv = body.linvel();
-      const distSqToPlayer = (tr.x - playerPos.x) ** 2 + (tr.z - playerPos.z) ** 2;
 
-      // Performance culling: distant stationary parked vehicles skip Rapier raycast suspension until approached!
+      // Snapshot pre-step pose for buttery frame interpolation!
+      car.prevPos.set(tr.x, tr.y, tr.z);
+      car.prevQuat.set(rot.x, rot.y, rot.z, rot.w);
+
+      const cd = this.impactCooldownMap.get(car.id) ?? 0;
+      if (cd > 0) this.impactCooldownMap.set(car.id, Math.max(0, cd - fixedDt));
+
+      const distSqToPlayer = (tr.x - playerPos.x) ** 2 + (tr.z - playerPos.z) ** 2;
       const isIdleParked = !car.isPlayerControlled && !car.isAI && !car.isPoliceChaser;
       const speedSq = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z;
       if (isIdleParked && distSqToPlayer > 78 * 78 && speedSq < 0.04) {
-        car.root.visible = distSqToPlayer < 210 * 210;
         continue;
       }
-      car.root.visible = true;
 
-      const rot = body.rotation();
       const av = body.angvel();
+      this.tmpQ.set(rot.x, rot.y, rot.z, rot.w);
+      this.tmpFwd.set(0, 0, 1).applyQuaternion(this.tmpQ);
+      this.tmpRight.set(1, 0, 0).applyQuaternion(this.tmpQ);
+      this.tmpUp.set(0, 1, 0).applyQuaternion(this.tmpQ);
+      this.tmpVel.set(lv.x, lv.y, lv.z);
 
-      tmpQ.set(rot.x, rot.y, rot.z, rot.w);
-      tmpFwd.set(0, 0, 1).applyQuaternion(tmpQ);
-      tmpRight.set(1, 0, 0).applyQuaternion(tmpQ);
-      tmpUp.set(0, 1, 0).applyQuaternion(tmpQ);
-      tmpVel.set(lv.x, lv.y, lv.z);
-
-      const forwardSpeed = tmpVel.dot(tmpFwd);
-      const lateralSpeed = tmpVel.dot(tmpRight);
+      const forwardSpeed = this.tmpVel.dot(this.tmpFwd);
+      const lateralSpeed = this.tmpVel.dot(this.tmpRight);
       car.currentSpeedKmh = forwardSpeed * 3.6;
 
       let throttle = 0;
@@ -493,55 +536,70 @@ export class VehicleManager {
       let nitro = false;
       let brakeInput = false;
 
+      // Engine health factor: damaged cars lose top speed; wrecked (hp=0) stalls cleanly!
+      const engineHealthMul =
+        car.hp <= 0 ? 0.0 : car.hp < 20 ? 0.65 : car.hp < 44 ? 0.84 : 1.0;
+
       if (car === activeCar) {
-        throttle = controls.forward;
+        throttle = car.hp <= 0 ? 0 : controls.forward;
         handbrake = controls.handbrake;
-        nitro = controls.nitro && throttle > 0.1;
+        nitro = car.hp > 0 && controls.nitro && throttle > 0.1;
         car.hornActive = controls.horn;
 
         const speedNorm = Math.min(1, Math.abs(car.currentSpeedKmh) / 185);
-        const maxSteerNow = THREE.MathUtils.lerp(spec.steerMax, spec.steerMax * 0.32, speedNorm);
-        steerTarget = -controls.right * maxSteerNow;
+        const maxSteerNow = THREE.MathUtils.lerp(spec.steerMax, spec.steerMax * 0.34, speedNorm);
+        // Subtle damaged-alignment steering pull when one side is heavily crumpled
+        const alignPull =
+          car.hp < 55 ? (car.damage.zones.left - car.damage.zones.right) * 0.065 : 0;
+        steerTarget = THREE.MathUtils.clamp(-controls.right * maxSteerNow + alignPull, -spec.steerMax, spec.steerMax);
 
         if (throttle < -0.1 && forwardSpeed > 1.8) brakeInput = true;
-      } else if (car.isPoliceChaser) {
+      } else if (car.isPoliceChaser && car.hp > 0) {
         const dx = playerPos.x - tr.x;
         const dz = playerPos.z - tr.z;
         const dist = Math.hypot(dx, dz);
         if (dist < 195 && dist > 6) {
           const desiredYaw = Math.atan2(dx, dz);
-          const curYaw = Math.atan2(tmpFwd.x, tmpFwd.z);
+          const curYaw = Math.atan2(this.tmpFwd.x, this.tmpFwd.z);
           const diff = ((desiredYaw - curYaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
           steerTarget = THREE.MathUtils.clamp(diff * 0.9, -spec.steerMax, spec.steerMax);
           throttle = dist > 12 ? 0.92 : 0.4;
         }
-      } else if (car.isAI) {
-        const ai = this.computeTrafficAI(car, tr, tmpFwd, dt);
+      } else if (car.isAI && car.hp > 0) {
+        const ai = this.computeTrafficAI(car, tr, this.tmpFwd, fixedDt);
         throttle = ai.throttle;
         steerTarget = ai.steer;
         brakeInput = ai.brake;
       }
 
-      const steerRate = car === activeCar ? 9.5 : 6.0;
-      car.currentSteer += (steerTarget - car.currentSteer) * Math.min(1, dt * steerRate);
+      const steerRate = car === activeCar ? 10.0 : 6.0;
+      car.currentSteer += (steerTarget - car.currentSteer) * Math.min(1, fixedDt * steerRate);
 
-      const maxSpdMs = (nitro ? spec.maxSpeedKmh * 1.24 : spec.maxSpeedKmh) / 3.6;
+      const maxSpdMs = ((nitro ? spec.maxSpeedKmh * 1.22 : spec.maxSpeedKmh) * engineHealthMul) / 3.6;
       let engineF = 0;
       let frontBrake = 0;
       let rearBrake = 0;
 
-      if (brakeInput) {
+      if (car.hp <= 0) {
+        // Wrecked car gently rolls to a halt
+        frontBrake = 14;
+        rearBrake = 14;
+      } else if (brakeInput) {
         frontBrake = spec.brakeForce;
         rearBrake = spec.brakeForce * 0.85;
       } else if (handbrake) {
         rearBrake = spec.handbrakeForce;
-        engineF = throttle > 0 ? spec.engineForce * 0.35 : 0;
+        engineF = throttle > 0 ? spec.engineForce * 0.35 * engineHealthMul : 0;
       } else if (Math.abs(throttle) > 0.04) {
         const goingForward = throttle > 0;
         const speedLimit = goingForward ? maxSpdMs : 16;
         const atLimit = goingForward ? forwardSpeed >= speedLimit : forwardSpeed <= -speedLimit;
         if (!atLimit) {
-          engineF = throttle * spec.engineForce * (goingForward ? (nitro ? 1.52 : 1.0) : 0.65);
+          engineF =
+            throttle *
+            spec.engineForce *
+            engineHealthMul *
+            (goingForward ? (nitro ? 1.48 : 1.0) : 0.65);
         }
       } else if (!car.isAI && !car.isPoliceChaser) {
         if (Math.abs(forwardSpeed) < 0.8) {
@@ -567,7 +625,7 @@ export class VehicleManager {
         ctrl.setWheelSideFrictionStiffness(i, rearSlide ? spec.sideFriction * 0.42 : spec.sideFriction);
       }
 
-      ctrl.updateVehicle(dt);
+      ctrl.updateVehicle(fixedDt);
 
       let grounded = 0;
       for (let i = 0; i < wheelCount; i++) {
@@ -576,21 +634,19 @@ export class VehicleManager {
       car.groundedWheels = grounded;
 
       if (car === activeCar) {
-        if (grounded >= 2 && Math.abs(forwardSpeed) > 10) {
-          body.applyImpulse({ x: 0, y: -spec.mass * 0.06 * dt * Math.abs(forwardSpeed), z: 0 }, true);
+        // Gentle capped aero downforce (keeps tires planted at 250 km/h WITHOUT bottoming out springs!)
+        if (grounded >= 2 && Math.abs(forwardSpeed) > 14) {
+          const aero = Math.min(spec.mass * 1.4, spec.mass * 0.018 * Math.abs(forwardSpeed)) * fixedDt;
+          body.applyImpulse({ x: 0, y: -aero, z: 0 }, true);
         }
         if (nitro && grounded >= 2) {
-          const push = spec.mass * 9.5 * dt;
-          body.applyImpulse({ x: tmpFwd.x * push, y: 0, z: tmpFwd.z * push }, true);
-          const tailPos = new THREE.Vector3(tr.x, tr.y, tr.z)
-            .addScaledVector(tmpFwd, -2.2)
-            .add(new THREE.Vector3(0, -0.15, 0));
-          this.particles.emitNitroFlame(tailPos, tmpFwd.clone().negate());
+          const push = spec.mass * 8.8 * fixedDt;
+          body.applyImpulse({ x: this.tmpFwd.x * push, y: 0, z: this.tmpFwd.z * push }, true);
         }
         if (grounded === 0) {
-          const torqueStrength = spec.mass * 2.1 * dt;
-          const pitchAxis = tmpRight.clone().multiplyScalar(controls.forward * torqueStrength);
-          const rollAxis = tmpFwd.clone().multiplyScalar(-controls.right * torqueStrength * 1.15);
+          const torqueStrength = spec.mass * 2.1 * fixedDt;
+          const pitchAxis = this.tmpRight.clone().multiplyScalar(controls.forward * torqueStrength);
+          const rollAxis = this.tmpFwd.clone().multiplyScalar(-controls.right * torqueStrength * 1.15);
           body.applyTorqueImpulse(
             {
               x: pitchAxis.x + rollAxis.x,
@@ -606,10 +662,123 @@ export class VehicleManager {
         body.setTranslation({ x: 32, y: 2.5, z: 16 }, true);
         body.setLinvel({ x: 0, y: 0, z: 0 }, true);
         body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        this.snapInterpolation(car);
       }
 
-      car.root.position.set(tr.x, tr.y, tr.z);
-      car.root.quaternion.copy(tmpQ);
+      const absLat = Math.abs(lateralSpeed);
+      const isDriftingNow =
+        grounded >= 2 && Math.abs(forwardSpeed) > 6.5 && (absLat > 3.0 || (handbrake && Math.abs(forwardSpeed) > 9));
+      car.isDrifting = isDriftingNow;
+      car.driftIntensity = isDriftingNow ? Math.min(1, (absLat - 1.5) / 7.5 + (handbrake ? 0.35 : 0)) : 0;
+
+      if (car === activeCar) {
+        if (grounded === 0 && tr.y > 1.6) {
+          if (car.airTime === 0) {
+            car.airStartPos.set(tr.x, tr.y, tr.z);
+            car.airTotalRoll = 0;
+          }
+          car.airTime += fixedDt;
+          car.airTotalRoll += Math.abs(av.x * this.tmpFwd.x + av.y * this.tmpFwd.y + av.z * this.tmpFwd.z) * fixedDt;
+        }
+        if (this.tmpUp.y < 0.25 && this.tmpVel.length() < 2.2) car.flippedTimer += fixedDt;
+        else car.flippedTimer = 0;
+      }
+    }
+  }
+
+  /**
+   * PHASE 2 (Runs right AFTER physics.step(fixedDt) inside the fixed accumulator):
+   * Measures exact fixed-step collision delta-V (immune to frame-time spikes!) and triggers
+   * 3D vehicle damage, flying debris, stunt landings, and impacts!
+   */
+  public postPhysicsStep(
+    activeCar: VehicleInstance | null,
+    callbacks: VehicleCallbacks
+  ): void {
+    for (const car of this.vehicles) {
+      const body = car.chassisBody;
+      const tr = body.translation();
+      const lv = body.linvel();
+
+      this.tmpVel.set(lv.x, lv.y, lv.z);
+      const prevV = this.prevVelMap.get(car.id)!;
+      this.tmpDeltaVel.subVectors(this.tmpVel, prevV);
+      prevV.copy(this.tmpVel);
+
+      // Weight horizontal impact strongly so normal spring landings don't falsely damage bumpers!
+      const horizDelta = Math.hypot(this.tmpDeltaVel.x, this.tmpDeltaVel.z);
+      const vertDelta = Math.abs(this.tmpDeltaVel.y);
+      const effectiveDeltaV = Math.max(horizDelta, vertDelta * 0.62);
+
+      const cooldown = this.impactCooldownMap.get(car.id) ?? 0;
+      if (effectiveDeltaV > 6.2 && cooldown <= 0) {
+        this.impactCooldownMap.set(car.id, 0.22);
+        const mats = this.bodyMaterialsMap.get(car.id) ?? [];
+        const report = this.damageSystem.applyCollisionDamage(
+          car,
+          effectiveDeltaV,
+          this.tmpDeltaVel,
+          mats
+        );
+        if (car === activeCar) {
+          const rot = body.rotation();
+          this.tmpQ.set(rot.x, rot.y, rot.z, rot.w);
+          this.tmpFwd.set(0, 0, 1).applyQuaternion(this.tmpQ);
+          const impactPt = new THREE.Vector3(tr.x, tr.y + 0.3, tr.z).addScaledVector(this.tmpFwd, 1.8);
+          callbacks.onImpact(car, effectiveDeltaV, impactPt, report);
+        }
+      }
+
+      // Check stunt landing cleanly right after physics step
+      if (car === activeCar && car.groundedWheels >= 2 && car.airTime > 0) {
+        const dist = Math.hypot(tr.x - car.airStartPos.x, tr.z - car.airStartPos.z);
+        if (car.airTime > 0.72 && dist > 11) {
+          const flips = Math.floor(car.airTotalRoll / (Math.PI * 1.45));
+          callbacks.onStuntLanded(car, car.airTime, dist, flips);
+        }
+        car.airTime = 0;
+        car.airTotalRoll = 0;
+      }
+    }
+  }
+
+  /**
+   * PHASE 3 (Runs ONCE per render frame AFTER all fixed physics steps complete):
+   * Interpolates every vehicle's rendered transform between prevPos/prevQuat and current physics
+   * state by `alpha` (0..1), guaranteeing zero high-speed twitching or frame-mismatch stutter!
+   */
+  public syncVisuals(
+    alpha: number,
+    renderDt: number,
+    activeCar: VehicleInstance | null,
+    controls: ControlsState,
+    playerPos: THREE.Vector3
+  ): void {
+    const now = performance.now() * 0.001;
+    const tAlpha = THREE.MathUtils.clamp(alpha, 0, 1);
+
+    for (const car of this.vehicles) {
+      const tr = car.chassisBody.translation();
+      const distSqToPlayer = (tr.x - playerPos.x) ** 2 + (tr.z - playerPos.z) ** 2;
+      const isIdleParked = !car.isPlayerControlled && !car.isAI && !car.isPoliceChaser;
+      if (isIdleParked && distSqToPlayer > 210 * 210) {
+        car.root.visible = false;
+        continue;
+      }
+      car.root.visible = true;
+
+      const rot = car.chassisBody.rotation();
+      this.tmpCurrPos.set(tr.x, tr.y, tr.z);
+      this.tmpQ.set(rot.x, rot.y, rot.z, rot.w);
+
+      // Smooth sub-step visual interpolation (eliminates high-speed jitter completely!)
+      car.root.position.lerpVectors(car.prevPos, this.tmpCurrPos, tAlpha);
+      car.root.quaternion.slerpQuaternions(car.prevQuat, this.tmpQ, tAlpha);
+
+      const ctrl = car.controller;
+      const spec = car.spec;
+      const wheelCount = ctrl.numWheels();
+      const wheelSmooth = 1 - Math.exp(-renderDt * 24);
 
       for (let i = 0; i < Math.min(wheelCount, car.wheels.length); i++) {
         const w = car.wheels[i];
@@ -619,19 +788,25 @@ export class VehicleManager {
         const rotAng = ctrl.wheelRotation(i) ?? 0;
 
         if (conn) {
-          // Clamp visual wheel travel realistically inside the wheel well (zero lifted gap!)
           const rawY = conn.y - suspLen + spec.chassisOffsetY;
-          w.steerPivot.position.y = THREE.MathUtils.clamp(
-            rawY,
-            w.restVisualY - 0.085,
-            w.restVisualY + 0.075
-          );
+          const clampedY = THREE.MathUtils.clamp(rawY, w.restVisualY - 0.085, w.restVisualY + 0.075);
+          w.steerPivot.position.y += (clampedY - w.steerPivot.position.y) * wheelSmooth;
         }
         w.steerPivot.rotation.y = steer;
         w.spinPivot.rotation.x = rotAng;
       }
 
-      const brakingGlow = brakeInput || handbrake ? 3.2 : 0.75;
+      // Taillight glow (dimmed/broken when rear is smashed!)
+      const brakeLit =
+        car === activeCar &&
+        (controls.handbrake || (controls.forward < -0.1 && car.currentSpeedKmh > 6));
+      const brakingGlow = car.damage.taillightsBroken
+        ? brakeLit
+          ? 0.45
+          : 0.08
+        : brakeLit
+          ? 3.2
+          : 0.75;
       for (const tm of car.tailMaterials) tm.emissiveIntensity = brakingGlow;
 
       if (car.sirenBar) {
@@ -649,63 +824,36 @@ export class VehicleManager {
         }
       }
 
-      const absLat = Math.abs(lateralSpeed);
-      const isDriftingNow =
-        grounded >= 2 && Math.abs(forwardSpeed) > 6.5 && (absLat > 3.0 || (handbrake && Math.abs(forwardSpeed) > 9));
-      car.isDrifting = isDriftingNow;
-      car.driftIntensity = isDriftingNow ? Math.min(1, (absLat - 1.5) / 7.5 + (handbrake ? 0.35 : 0)) : 0;
-
-      if (isDriftingNow && car === activeCar) {
-        car.smokeAcc += dt * (12 + car.driftIntensity * 22);
-        while (car.smokeAcc >= 1) {
-          car.smokeAcc -= 1;
-          for (const wi of [2, 3]) {
-            const cp = ctrl.wheelContactPoint(wi);
-            if (cp) {
-              this.particles.emitTireSmoke(new THREE.Vector3(cp.x, cp.y + 0.1, cp.z), 0.7 + car.driftIntensity * 0.6);
+      // Active player exhaust nitro flames & drift tire smoke (positioned using interpolated car.root!)
+      if (car === activeCar) {
+        this.tmpFwd.set(0, 0, 1).applyQuaternion(car.root.quaternion);
+        if (car.hp > 0 && controls.nitro && controls.forward > 0.1 && car.groundedWheels >= 2) {
+          const tailPos = car.root.position
+            .clone()
+            .addScaledVector(this.tmpFwd, -2.2)
+            .add(new THREE.Vector3(0, -0.15, 0));
+          this.particles.emitNitroFlame(tailPos, this.tmpFwd.clone().negate());
+        }
+        if (car.isDrifting) {
+          car.smokeAcc += renderDt * (12 + car.driftIntensity * 22);
+          while (car.smokeAcc >= 1) {
+            car.smokeAcc -= 1;
+            for (const wi of [2, 3]) {
+              const cp = ctrl.wheelContactPoint(wi);
+              if (cp) {
+                this.particles.emitTireSmoke(
+                  new THREE.Vector3(cp.x, cp.y + 0.1, cp.z),
+                  0.7 + car.driftIntensity * 0.6
+                );
+              }
             }
           }
         }
       }
-
-      if (car.hp < 40 && Math.random() < dt * 8) {
-        const hoodPos = new THREE.Vector3(tr.x, tr.y + 0.4, tr.z).addScaledVector(tmpFwd, 1.5);
-        this.particles.emitEngineSmoke(hoodPos);
-      }
-
-      if (car === activeCar) {
-        if (grounded === 0 && tr.y > 1.6) {
-          if (car.airTime === 0) {
-            car.airStartPos.set(tr.x, tr.y, tr.z);
-            car.airTotalRoll = 0;
-          }
-          car.airTime += dt;
-          car.airTotalRoll += Math.abs(av.x * tmpFwd.x + av.y * tmpFwd.y + av.z * tmpFwd.z) * dt;
-        } else if (grounded >= 2 && car.airTime > 0) {
-          const dist = Math.hypot(tr.x - car.airStartPos.x, tr.z - car.airStartPos.z);
-          if (car.airTime > 0.72 && dist > 11) {
-            const flips = Math.floor(car.airTotalRoll / (Math.PI * 1.45));
-            callbacks.onStuntLanded(car, car.airTime, dist, flips);
-          }
-          car.airTime = 0;
-          car.airTotalRoll = 0;
-        }
-
-        if (tmpUp.y < 0.25 && tmpVel.length() < 2.2) car.flippedTimer += dt;
-        else car.flippedTimer = 0;
-      }
-
-      const prevV = this.prevVelMap.get(car.id)!;
-      const deltaV = tmpVel.distanceTo(prevV);
-      prevV.copy(tmpVel);
-      if (deltaV > 6.5 && car === activeCar) {
-        const dmg = Math.min(28, (deltaV - 5.5) * 1.35);
-        car.hp = Math.max(10, car.hp - dmg);
-        const impactPt = new THREE.Vector3(tr.x, tr.y + 0.3, tr.z).addScaledVector(tmpFwd, 1.8);
-        this.particles.emitSparks(impactPt, Math.min(22, Math.floor(deltaV * 1.2)));
-        callbacks.onImpact(car, deltaV, impactPt);
-      }
     }
+
+    // Update flying physical debris & progressive damage smoke/steam/fire particles!
+    this.damageSystem.updateVisualEffects(renderDt, this.vehicles);
   }
 
   private computeTrafficAI(

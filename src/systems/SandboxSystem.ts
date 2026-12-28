@@ -291,10 +291,10 @@ export class SandboxSystem {
     if (shop.kind === 'cafe') {
       playerState.setHp(100);
       playerState.setStamina(100);
-      if (activeCar) activeCar.hp = activeCar.maxHp;
+      if (activeCar) this.vehicles.repairOnly(activeCar);
       this.onBanner({
         title: 'KEYS 滨海咖啡补给！',
-        subtitle: `生命体力已恢复至 100%${activeCar ? ' · 爱车顺带检修完毕' : ''} (-$${shop.cost})`,
+        subtitle: `生命体力已恢复至 100%${activeCar ? ' · 爱车车损已完全修复' : ''} (-$${shop.cost})`,
         accent: shop.color,
       });
       return true;

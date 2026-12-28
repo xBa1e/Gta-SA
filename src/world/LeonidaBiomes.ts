@@ -797,11 +797,11 @@ export class LeonidaBiomesBuilder {
       }
     }
 
-    // Warm golden ground uplight cones washing upward onto the letters (Vice_City_01.jpg!)
+    // Subtle warm golden ground uplight glow behind letters (never obscuring readability!)
     const coneMat = new THREE.MeshBasicMaterial({
       color: 0xffb866,
       transparent: true,
-      opacity: 0.26,
+      opacity: 0.08,
       side: THREE.DoubleSide,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
@@ -819,9 +819,9 @@ export class LeonidaBiomesBuilder {
       fixture.position.set(ux, 0.25, 2.2);
       group.add(fixture);
 
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(4.6, 10.5, 16, 1, true), coneMat);
-      cone.position.set(ux, 5.4, 0.8);
-      cone.rotation.z = Math.PI; // Inverted cone fanning upward!
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(3.2, 8.8, 12, 1, true), coneMat);
+      cone.position.set(ux, 4.4, 1.5);
+      cone.rotation.z = Math.PI;
       group.add(cone);
     }
 
@@ -1414,8 +1414,8 @@ export class LeonidaBiomesBuilder {
       this.airboatFan.rotation.z += dt * 4.2;
     }
 
-    // Update VICE CITY hillside sign golden uplight cones
-    const coneOp = Math.max(0.06, nightFactor * 0.34 + sunsetFactor * 0.28);
+    // Update VICE CITY hillside sign subtle golden uplight cones
+    const coneOp = Math.max(0.03, nightFactor * 0.12 + sunsetFactor * 0.08);
     for (const cm of this.viceSignCones) {
       cm.opacity = coneOp;
     }

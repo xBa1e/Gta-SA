@@ -135,13 +135,13 @@ export class PhysicsWorld {
     const body = this.world.createRigidBody(bodyDesc);
     const [hx, hy, hz] = spec.chassisHalfExtents;
 
-    // Slightly lowered center-of-mass inside the chassis gives authentic GTA handling:
-    // corners aggressively with body roll, yet flips dramatically off ramps & big hits!
-    const colDesc = this.rapier.ColliderDesc.roundCuboid(hx, hy, hz, 0.14)
-      .setTranslation(0, 0.12, 0)
+    // Raised, streamlined belly clearance so chassis collider NEVER scrapes flat asphalt or ramp transitions
+    // at 250 km/h (previously roundCuboid borderRadius 0.14 lowered bottom to +0.16m -> high-speed road snags!).
+    const colDesc = this.rapier.ColliderDesc.roundCuboid(hx, hy * 0.72, hz * 0.94, 0.08)
+      .setTranslation(0, 0.24, 0)
       .setMass(spec.mass)
-      .setFriction(0.45)
-      .setRestitution(0.12);
+      .setFriction(0.38)
+      .setRestitution(0.14);
     const collider = this.world.createCollider(colDesc, body);
 
     const controller = this.world.createVehicleController(body);

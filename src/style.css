@@ -374,6 +374,75 @@ body.playing #hud {
 
 .spd-flags .hot { color: var(--mint); }
 
+.car-dmg-row {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.car-dmg-diagram {
+  position: relative;
+  width: 24px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+.car-dmg-diagram .dz-core {
+  position: absolute;
+  inset: 7px 6px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.car-dmg-diagram .dz {
+  position: absolute;
+  border-radius: 2px;
+  background: #38f7d9;
+  transition: background 0.2s, box-shadow 0.2s;
+}
+
+.car-dmg-diagram .dz-f { top: 1px; left: 4px; right: 4px; height: 4px; }
+.car-dmg-diagram .dz-b { bottom: 1px; left: 4px; right: 4px; height: 4px; }
+.car-dmg-diagram .dz-l { top: 7px; bottom: 7px; left: 1px; width: 4px; }
+.car-dmg-diagram .dz-r { top: 7px; bottom: 7px; right: 1px; width: 4px; }
+
+.car-dmg-diagram .dz[data-lvl="warn"] {
+  background: #fbbf24;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.7);
+}
+
+.car-dmg-diagram .dz[data-lvl="crit"] {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.9);
+}
+
+#carDmgText {
+  font-size: 11px;
+  font-weight: 800;
+  color: #38f7d9;
+  letter-spacing: 0.03em;
+}
+
+#carDmgText[data-stage="scratched"],
+#carDmgText[data-stage="damaged"] {
+  color: #fbbf24;
+}
+
+#carDmgText[data-stage="smoking"] {
+  color: #fb923c;
+}
+
+#carDmgText[data-stage="burning"],
+#carDmgText[data-stage="wrecked"] {
+  color: #f43f5e;
+  text-shadow: 0 0 8px rgba(244, 63, 94, 0.65);
+}
+
 #interactPrompt {
   background: rgba(255, 190, 59, 0.95);
   color: var(--ink);

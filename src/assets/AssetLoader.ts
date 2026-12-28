@@ -5,7 +5,7 @@ import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import type { VehicleSpec, WheelRig } from '../types';
+import type { DeformableMeshTarget, VehicleSpec, WheelRig } from '../types';
 
 export type HumanAnimKey = 'idle' | 'walk' | 'run' | 'jump' | 'talk' | 'dance';
 
@@ -27,6 +27,9 @@ export interface NormalizedVehicleBuild {
   root: THREE.Group;
   wheels: WheelRig[];
   tailMaterials: THREE.MeshStandardMaterial[];
+  headlightMaterials: THREE.MeshStandardMaterial[];
+  glassMaterials: THREE.MeshPhysicalMaterial[];
+  deformTargets: DeformableMeshTarget[];
   bodyMaterials: THREE.MeshPhysicalMaterial[];
   size: THREE.Vector3;
 }
@@ -298,6 +301,9 @@ export class AssetLoader {
     visualRoot.add(alignGroup);
 
     const tailMaterials: THREE.MeshStandardMaterial[] = [];
+    const headlightMaterials: THREE.MeshStandardMaterial[] = [];
+    const glassMaterials: THREE.MeshPhysicalMaterial[] = [];
+    const deformTargets: DeformableMeshTarget[] = [];
     const bodyMaterials: THREE.MeshPhysicalMaterial[] = [];
     const wheels: WheelRig[] = [];
 
@@ -329,6 +335,7 @@ export class AssetLoader {
       clearcoat: 1.0,
       envMapIntensity: 2.25,
     });
+    glassMaterials.push(glassMat);
 
     const tailMat = new THREE.MeshStandardMaterial({
       color: 0xcc1818,
@@ -345,6 +352,7 @@ export class AssetLoader {
       emissiveIntensity: 1.1,
       roughness: 0.12,
     });
+    headlightMaterials.push(headMat);
 
     const targetLength = spec.chassisHalfExtents[2] * 2.08;
 
@@ -444,7 +452,17 @@ export class AssetLoader {
       visualRoot.position.y = -spec.chassisOffsetY;
       this.addVehicleContactShadow(visualRoot, spec.chassisHalfExtents[0] * 2.45, spec.chassisHalfExtents[2] * 2.38);
       outerRoot.add(visualRoot);
-      return { root: outerRoot, wheels, tailMaterials, bodyMaterials, size: fSize };
+      this.captureDeformTargets(outerRoot, alignGroup, deformTargets);
+      return {
+        root: outerRoot,
+        wheels,
+        tailMaterials,
+        headlightMaterials,
+        glassMaterials,
+        deformTargets,
+        bodyMaterials,
+        size: fSize,
+      };
     }
 
     // Standard full-car GLBs: ferrari, car_concept, classic_gt
@@ -612,8 +630,63 @@ export class AssetLoader {
     visualRoot.position.y = -spec.chassisOffsetY;
     this.addVehicleContactShadow(visualRoot, spec.chassisHalfExtents[0] * 2.45, spec.chassisHalfExtents[2] * 2.38);
     outerRoot.add(visualRoot);
+    this.captureDeformTargets(outerRoot, alignGroup, deformTargets);
 
-    return { root: outerRoot, wheels, tailMaterials, bodyMaterials, size };
+    return {
+      root: outerRoot,
+      wheels,
+      tailMaterials,
+      headlightMaterials,
+      glassMaterials,
+      deformTargets,
+      bodyMaterials,
+      size,
+    };
+  }
+
+  /**
+   * Clones deformable chassis body BufferGeometries per vehicle instance and records
+   * pristine vertex snapshots + exact chassis transform matrices for real 3D crash denting.
+   */
+  private captureDeformTargets(
+    outerRoot: THREE.Group,
+    alignGroup: THREE.Group,
+    out: DeformableMeshTarget[]
+  ): void {
+    outerRoot.updateMatrixWorld(true);
+    const invRoot = new THREE.Matrix4().copy(outerRoot.matrixWorld).invert();
+
+    alignGroup.traverse((child) => {
+      if (!(child as THREE.Mesh).isMesh) return;
+      const mesh = child as THREE.Mesh;
+      const posAttr = mesh.geometry?.attributes?.position;
+      if (!posAttr || posAttr.count < 24 || posAttr.count > 22000) return;
+
+      const name = (mesh.name || '').toLowerCase();
+      // Skip wheels, tiny badges/needles, and seats/interiors
+      if (name.includes('wheel') || name.includes('tire') || name.includes('rim') || name.includes('steer')) {
+        return;
+      }
+
+      // Clone geometry so deforming this car never mutates sibling instances of the same GLB!
+      mesh.geometry = mesh.geometry.clone();
+      const clonedPos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+      if (!mesh.geometry.attributes.normal) {
+        mesh.geometry.computeVertexNormals();
+      }
+      const clonedNorm = mesh.geometry.attributes.normal as THREE.BufferAttribute;
+
+      const toChassis = new THREE.Matrix4().multiplyMatrices(invRoot, mesh.matrixWorld);
+      const invToChassis = new THREE.Matrix4().copy(toChassis).invert();
+
+      out.push({
+        mesh,
+        origPos: new Float32Array(clonedPos.array as ArrayLike<number>),
+        origNorm: new Float32Array(clonedNorm.array as ArrayLike<number>),
+        toChassis,
+        invToChassis,
+      });
+    });
   }
 
   private contactShadowTex: THREE.CanvasTexture | null = null;

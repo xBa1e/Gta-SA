@@ -441,6 +441,7 @@ export function createPalmFrondTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+
 export function createNeonSignTexture(
   title: string,
   subtitle: string,
@@ -473,6 +474,7 @@ export function createNeonSignTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+
 
 export function createBillboardTexture(
   headline: string,
@@ -512,6 +514,7 @@ export function createBillboardTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+
 
 export function createRampStripeTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
   const [c, g] = makeCanvas(512, 512);
@@ -553,6 +556,7 @@ export function createSoftGlowTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+
 
 /**
  * High-detail GTA 6 street-level commercial storefront & luxury hotel lobby PBR texture
@@ -769,6 +773,7 @@ export function createVerticalMarqueeTexture(name: string, neonHex: string): THR
   return tex;
 }
 
+
 /**
  * Weathered coastal clapboard / timber plank texture for Leonida Key Stilt Safehouse,
  * Vice Beach Lifeguard Tower, and Grassrivers Airboat Shack.
@@ -931,6 +936,7 @@ export function createMotelSignTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+
 /**
  * High-contrast sunlit coral/emerald lily-pad & swamp foliage cluster texture for Grassrivers.
  */
@@ -953,6 +959,75 @@ export function createSawgrassTexture(): THREE.CanvasTexture {
     g.quadraticCurveTo((bx + tipX) * 0.5, 130, tipX, tipY);
     g.stroke();
   }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Spiderweb shattered windshield glass texture applied dynamically on heavy front collisions.
+ */
+export function createCrackedGlassTexture(): THREE.CanvasTexture {
+  const [c, g] = makeCanvas(512, 512);
+  g.fillStyle = '#09111c';
+  g.fillRect(0, 0, 512, 512);
+
+  const rand = seededNoise(90210);
+  const centers: Array<[number, number, number]> = [
+    [188, 220, 190],
+    [340, 290, 145],
+  ];
+
+  for (const [cx, cy, maxR] of centers) {
+    // Bright impact spiderweb core
+    const rad = g.createRadialGradient(cx, cy, 2, cx, cy, 34);
+    rad.addColorStop(0, 'rgba(235,245,255,0.92)');
+    rad.addColorStop(0.5, 'rgba(190,215,235,0.45)');
+    rad.addColorStop(1, 'rgba(190,215,235,0)');
+    g.fillStyle = rad;
+    g.beginPath();
+    g.arc(cx, cy, 34, 0, Math.PI * 2);
+    g.fill();
+
+    // Radial fracture rays
+    const rays = 18;
+    const rayAngles: number[] = [];
+    for (let i = 0; i < rays; i++) {
+      const ang = (i / rays) * Math.PI * 2 + (rand() - 0.5) * 0.22;
+      rayAngles.push(ang);
+      const len = maxR * (0.45 + rand() * 0.55);
+      g.strokeStyle = i % 3 === 0 ? 'rgba(245,252,255,0.88)' : 'rgba(205,228,248,0.58)';
+      g.lineWidth = i % 3 === 0 ? 2.1 : 1.1;
+      g.beginPath();
+      g.moveTo(cx, cy);
+      let px = cx;
+      let py = cy;
+      for (let s = 1; s <= 5; s++) {
+        const t = s / 5;
+        px = cx + Math.cos(ang + (rand() - 0.5) * 0.08) * len * t;
+        py = cy + Math.sin(ang + (rand() - 0.5) * 0.08) * len * t;
+        g.lineTo(px, py);
+      }
+      g.stroke();
+    }
+
+    // Concentric spiderweb rings
+    for (const r of [24, 52, 86, 128]) {
+      g.strokeStyle = 'rgba(220,238,255,0.48)';
+      g.lineWidth = 1.0;
+      g.beginPath();
+      rayAngles.forEach((a, idx) => {
+        const rr = r * (0.86 + rand() * 0.28);
+        const x = cx + Math.cos(a) * rr;
+        const y = cy + Math.sin(a) * rr;
+        if (idx === 0) g.moveTo(x, y);
+        else g.lineTo(x, y);
+      });
+      g.closePath();
+      g.stroke();
+    }
+  }
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
