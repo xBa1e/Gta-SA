@@ -119,6 +119,11 @@ class VicePalmasGame {
       },
       onRespawnCenter: () => this.respawnCenter(),
       onQuickAction: (action) => this.handleQuickAction(action),
+      onSelectElevatorFloor: (floorIndex) => {
+        if (this.city.interiors.selectElevatorFloor(floorIndex)) {
+          this.audio.playChime(false);
+        }
+      },
       onResume: () => this.setPaused(false),
     });
 
@@ -473,8 +478,15 @@ class VicePalmasGame {
 
       car.isPlayerControlled = false;
       this.activeCar = null;
+      this.city.interiors.setDriving(false);
       this.charMgr.setPlayerVisible(true);
       this.charMgr.teleportPlayer(exitPos, this.getCarYaw(car));
+      return;
+    }
+
+    // If standing near or inside an elevator, pressing E calls/operates the elevator!
+    if (this.city.interiors.interactElevator()) {
+      this.audio.playChime(false);
       return;
     }
 
@@ -495,6 +507,7 @@ class VicePalmasGame {
     nearest.isPlayerControlled = true;
     nearest.isAI = false;
     nearest.isPoliceChaser = false;
+    this.city.interiors.setDriving(true);
     this.charMgr.setPlayerVisible(false);
     this.camYaw = this.getCarYaw(nearest) + Math.PI;
     this.hud.showBanner({
@@ -585,6 +598,20 @@ class VicePalmasGame {
       this.keys.add(e.code);
       if (e.code === 'Space') this.jumpQueued = true;
       if (e.code === 'KeyE' || e.code === 'KeyF') this.toggleEnterExit();
+      if (!this.activeCar) {
+        if (e.code === 'KeyQ' && this.city.interiors.stepElevatorFloor(-1)) {
+          this.audio.playChime(false);
+        } else if (e.code.startsWith('Digit')) {
+          const d = Number(e.code.slice(5));
+          const elState = this.city.interiors.getElevatorHUDState();
+          if (elState && Number.isInteger(d)) {
+            const target = d === 0 ? elState.floorCount - 1 : d - 1;
+            if (target < elState.floorCount && this.city.interiors.selectElevatorFloor(target)) {
+              this.audio.playChime(false);
+            }
+          }
+        }
+      }
       if (e.code === 'KeyB') this.tryInteractShop();
       if (e.code === 'KeyV') this.toggleSpawner();
       if (e.code === 'KeyG' && !this.activeCar) {
@@ -893,6 +920,11 @@ class VicePalmasGame {
       this.audio.updateFootsteps(dt, walkSpeed, this.charMgr.playerGrounded);
     }
 
+    if (this.city.interiors.elevatorArrived) {
+      this.city.interiors.elevatorArrived = false;
+      this.audio.playChime(true);
+    }
+
     this.city.syncDestructibles(dt, (prop, pos) => this.sandbox.onPropSmashed(prop, pos));
     this.charMgr.updatePedestrians(dt, this.activeCar, controls.horn, (pos) => this.sandbox.onPedHit(pos));
     this.sandbox.update(dt, this.activeCar);
@@ -930,6 +962,8 @@ class VicePalmasGame {
       this.hudAcc = 0;
       const near = this.activeCar ? null : this.vehicleMgr.findNearest(this.charMgr.playerPos, 5.6);
       const nearShop = this.sandbox.findNearbyShop(this.charMgr.playerPos);
+      const locationInfo = this.activeCar ? null : this.city.interiors.getLocationInfo(this.charMgr.playerPos);
+      const elevatorHud = this.activeCar ? null : this.city.interiors.getElevatorHUDState();
       this.hud.update(
         this.city,
         this.sandbox,
@@ -942,7 +976,9 @@ class VicePalmasGame {
         this.charMgr.hp,
         this.charMgr.stamina,
         this.vehicleMgr.vehicles,
-        controls.nitro && controls.forward > 0.1
+        controls.nitro && controls.forward > 0.1,
+        locationInfo,
+        elevatorHud
       );
     }
   }
@@ -1078,6 +1114,9 @@ class VicePalmasGame {
         district: this.city.getDistrictAt(this.charMgr.playerPos.x, this.charMgr.playerPos.z),
         hour: +this.city.hour.toFixed(2),
         building: this.city.interiors.inside(this.charMgr.playerPos)?.name ?? null,
+        location: this.city.interiors.getLocationInfo(this.charMgr.playerPos),
+        elevator: this.city.interiors.getElevatorHUDState(),
+        streaming: this.city.interiors.getStreamingStats(),
         pushing: this.city.interiors.pushing,
         grounded: this.charMgr.playerGrounded,
         weather: {
@@ -1096,23 +1135,25 @@ class VicePalmasGame {
         this.city.autoCycleTime = false;
         this.city.setTimePreset(preset);
       },
-      teleportTo: (x: number, z: number, camYaw?: number, camPitch = 0.2) => {
-        const gy = getSurfaceHeight(x, z);
+      getTowerInfo: (nameOrIndex: string | number) => this.city.interiors.getTowerInfo(nameOrIndex),
+      selectElevatorFloor: (floorIndex: number) => this.city.interiors.selectElevatorFloor(floorIndex),
+      teleportTo: (x: number, z: number, camYaw?: number, camPitch = 0.2, yOverride?: number) => {
+        const gy = yOverride !== undefined ? yOverride : getSurfaceHeight(x, z) + 1.15;
         if (this.activeCar) {
-          this.activeCar.chassisBody.setTranslation({ x, y: gy + 1.15, z }, true);
+          this.activeCar.chassisBody.setTranslation({ x, y: gy, z }, true);
           this.activeCar.chassisBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
           this.activeCar.chassisBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
           this.vehicleMgr.snapInterpolation(this.activeCar);
         } else {
-          this.charMgr.teleportPlayer(new THREE.Vector3(x, gy + 1.15, z), (camYaw ?? 0) + Math.PI);
+          this.charMgr.teleportPlayer(new THREE.Vector3(x, gy, z), (camYaw ?? 0) + Math.PI);
         }
         if (camYaw !== undefined) this.camYaw = camYaw;
         this.camPitch = camPitch;
         this.lastMouseMoveTime = performance.now() / 1000;
         this.camPos.set(
-          x + Math.sin(this.camYaw) * Math.cos(this.camPitch) * 9,
-          gy + 3.2 + Math.sin(this.camPitch) * 6,
-          z + Math.cos(this.camYaw) * Math.cos(this.camPitch) * 9
+          x + Math.sin(this.camYaw) * Math.cos(this.camPitch) * 4.5,
+          gy + 1.4 + Math.sin(this.camPitch) * 3.0,
+          z + Math.cos(this.camYaw) * Math.cos(this.camPitch) * 4.5
         );
       },
     };

@@ -41,8 +41,21 @@ export class SwingDoor {
       .setTranslation(width/2, height/2, 0), this.body);
   }
 
+  dispose(scene: THREE.Scene, physics: PhysicsWorld): void {
+    scene.remove(this.leaf);
+    this.leaf.dispose();
+    physics.world.removeRigidBody(this.body);
+  }
+
   step(dt: number, pos: THREE.Vector3 | null, dx: number, dz: number, grounded: boolean): DoorPush | null {
-    if (!this.side && (!pos || !grounded || Math.abs(pos.x-this.center.x)>2 || Math.abs(pos.z-this.center.z)>2)) return null;
+    if (
+      !this.side &&
+      (!pos ||
+        !grounded ||
+        Math.abs(pos.x - this.center.x) > 2 ||
+        Math.abs(pos.z - this.center.z) > 2 ||
+        Math.abs(pos.y - this.center.y - 0.91) > 0.65)
+    ) return null;
     const x = pos ? pos.x-this.center.x : Infinity;
     const z = pos ? pos.z-this.center.z : Infinity;
     const near = !!pos && Math.abs(pos.y-this.center.y-.91)<.52;

@@ -3,9 +3,25 @@ import type { DoorPush } from '../entities/PushArm';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import { getTerrainHeight } from './TerrainHeight';
 import { SwingDoor } from './SwingDoor';
+import {
+  computeCoreLayout,
+  computeFloorElevations,
+  getFloorDimensions,
+  mountTowerFloor,
+  subtractRects,
+  type BuildingKind,
+  type MountedFloor,
+  type TowerMeta,
+} from './UpperFloorBuilder';
+import {
+  ElevatorSystem,
+  type ElevatorHUDState,
+  type ElevatorStepResult,
+} from './ElevatorSystem';
 
-type RoomKind = 'hotel' | 'office' | 'rotunda' | 'garage' | 'cabin' | 'lookout';
-interface RoomSpec {
+export type RoomKind = BuildingKind;
+
+export interface RoomSpec {
   name: string;
   kind: RoomKind;
   width: number;
@@ -16,7 +32,20 @@ interface RoomSpec {
   y?: number;
   z?: number;
   yaw?: number;
+  totalHeight?: number;
+  floorHeight?: number;
+  setbackHeight?: number;
+  setbackWidth?: number;
+  setbackDepth?: number;
 }
+
+export interface LocationInfo {
+  buildingName: string;
+  floorIndex: number;
+  floorCount: number;
+  roomLabel: string | null;
+}
+
 interface Room {
   name: string;
   origin: THREE.Vector3;
@@ -24,10 +53,19 @@ interface Room {
   width: number;
   depth: number;
   height: number;
+  totalHeight: number;
   kind: RoomKind;
   details: THREE.InstancedMesh;
   accents: THREE.InstancedMesh;
   door: SwingDoor;
+  tower?: TowerMeta;
+}
+
+interface ActiveTowerRuntime {
+  room: Room;
+  tower: TowerMeta;
+  mounted: Map<number, MountedFloor>;
+  elevator: ElevatorSystem;
 }
 
 const cube = new THREE.BoxGeometry();
@@ -73,8 +111,12 @@ export class BuildingInteriors {
   private batches = new Map<THREE.Material, Boxes>();
   private cameraObstacles = new Set<number>();
   private cameraLimit = Infinity;
+  private activeTower: ActiveTowerRuntime | null = null;
+  private isDriving = false;
   pushing = false;
   pushSpeed = 0;
+  elevatorStep: ElevatorStepResult | null = null;
+  elevatorArrived = false;
 
   constructor(private scene: THREE.Scene, private physics: PhysicsWorld) {}
 
@@ -88,8 +130,15 @@ export class BuildingInteriors {
     this.batches.clear();
   }
 
+  setDriving(driving: boolean): void {
+    this.isDriving = driving;
+    if (driving && this.activeTower) {
+      this.unmountActiveTower();
+    }
+  }
+
   // All openings, colliders, furnishings and door hinges share one local frame.
-  // +Z points out to the street. The enclosing structure above the lobby stays intact.
+  // +Z points out to the street. Multi-story buildings keep ceiling cutouts for stairs & elevator.
   add(group: THREE.Group, spec: RoomSpec): void {
     const { width: w, depth: d, height: h, kind, name } = spec;
     const origin = new THREE.Vector3(spec.x, spec.y, spec.z).applyQuaternion(group.quaternion).add(group.position);
@@ -105,6 +154,36 @@ export class BuildingInteriors {
     const round = kind === 'rotunda';
     const garage = kind === 'garage';
     const tiny = kind === 'lookout';
+    const accent = kind === 'office' ? sea : kind === 'cabin' || round ? brass : 0xff5587;
+
+    // Multi-story tower descriptor (zero upper-floor geometry allocated until player approaches!)
+    let tower: TowerMeta | undefined;
+    const totalHeight = spec.totalHeight ?? h;
+    if (!garage && !tiny && kind !== 'cabin' && totalHeight > h + 2.6 && w >= 12 && d >= 12) {
+      const floorYs = computeFloorElevations(h, totalHeight, spec.floorHeight ?? (kind === 'office' ? 3.8 : 3.6));
+      if (floorYs.length >= 2) {
+        const minW = round ? 18.4 : Math.min(w - 0.45, (spec.setbackWidth ?? w) - 0.35);
+        const minD = round ? 18.4 : Math.min(d - 0.45, (spec.setbackDepth ?? d) - 0.35);
+        tower = {
+          id: this.rooms.length + 1,
+          name,
+          kind,
+          origin: origin.clone(),
+          yaw,
+          baseWidth: w,
+          baseDepth: d,
+          lobbyHeight: h,
+          totalHeight,
+          setbackHeight: spec.setbackHeight,
+          setbackWidth: spec.setbackWidth,
+          setbackDepth: spec.setbackDepth,
+          floorYs,
+          core: computeCoreLayout(minW, minD),
+          accent,
+        };
+      }
+    }
+
     const front = d/2;
     const wall = (x: number, y: number, z: number, width: number, height: number, turn = 0) => {
       facade.add(x, y, z, width, height, .22, 0xffffff, turn);
@@ -123,23 +202,50 @@ export class BuildingInteriors {
         const turn = i*Math.PI/8;
         wall(front*Math.sin(turn), h/2, front*Math.cos(turn), span+.04, h, turn);
       }
-      for (const [y, color] of [[-.025, 0x536580], [h, 0x353149]]) {
-        const slab = new THREE.Mesh(new THREE.CylinderGeometry(front/Math.cos(Math.PI/16), front/Math.cos(Math.PI/16), .1, 16), paint.clone());
-        slab.material.color.setHex(color);
-        slab.rotation.y = Math.PI/16;
-        slab.position.copy(origin);
-        slab.position.y += y;
-        this.scene.add(slab);
+      // Ground floor circular slab
+      const floorSlab = new THREE.Mesh(
+        new THREE.CylinderGeometry(front/Math.cos(Math.PI/16), front/Math.cos(Math.PI/16), .1, 16),
+        paint.clone()
+      );
+      floorSlab.material.color.setHex(0x536580);
+      floorSlab.rotation.y = Math.PI/16;
+      floorSlab.position.copy(origin);
+      floorSlab.position.y -= 0.025;
+      this.scene.add(floorSlab);
+      if (!tower) {
+        const ceilSlab = floorSlab.clone();
+        ceilSlab.material = paint.clone();
+        (ceilSlab.material as THREE.MeshStandardMaterial).color.setHex(0x353149);
+        ceilSlab.position.y = origin.y + h;
+        this.scene.add(ceilSlab);
       }
     } else if (!garage) {
       wall(0, h/2, -front, w, h, Math.PI);
       for (const sign of [-1, 1]) wall(sign*w/2, h/2, 0, d, h, sign*Math.PI/2);
       inside.add(0, -.03, 0, w, .11, d, kind === 'cabin' ? 0x9a6250 : 0x4a556e);
-      inside.add(0, h, 0, w, .1, d, 0x353149);
+      if (!tower) inside.add(0, h, 0, w, .1, d, 0x353149);
     }
-    solid(0, h+.05, 0, w, .14, d);
+
+    if (tower) {
+      // Pierced 1F ceiling: exact cutouts for both the stairwell and the elevator shaft!
+      const ceilHalfW = round ? 14.2 : w / 2;
+      const ceilHalfD = round ? 14.2 : d / 2;
+      const ceilRects = subtractRects(
+        { x0: -ceilHalfW, x1: ceilHalfW, z0: -ceilHalfD, z1: ceilHalfD },
+        [tower.core.stairHole, tower.core.elevHole]
+      );
+      for (const r of ceilRects) {
+        const rw = r.x1 - r.x0;
+        const rd = r.z1 - r.z0;
+        const rx = (r.x0 + r.x1) * 0.5;
+        const rz = (r.z0 + r.z1) * 0.5;
+        inside.add(rx, h, rz, rw, 0.1, rd, 0x353149);
+        solid(rx, h + 0.05, rz, rw, 0.14, rd);
+      }
+    } else {
+      solid(0, h+.05, 0, w, .14, d);
+    }
     if (kind === 'cabin' || tiny) solid(0, -.07, 0, w, .14, d);
-    const accent = kind === 'office' ? sea : kind === 'cabin' || round ? brass : 0xff5587;
     for (const side of [-1, 1]) {
       trim.add(side*(dw/2+.08), dh/2, front, .16, dh, .38, ink);
       lights.add(side*(dw/2+.08), dh/2, front, .055, dh, .4, accent);
@@ -170,15 +276,16 @@ export class BuildingInteriors {
     this.batch(paint, trim);
     this.batch(glow, lights);
 
-    // Furnished ground floors. Keep the centre line clear even in the short huts.
+    // Furnished ground floors. Keep the centre line, stair entry & elevator landing completely clear!
     const light = new Boxes(transform);
     if (!garage) {
       const wide = w >= 10;
-      const rugW = Math.min(8, w*.58);
-      const rugD = d*.52;
-      inside.add(0, .035, 0, rugW, .013, rugD, ink);
-      inside.add(0, .046, 0, rugW-.22, .012, rugD-.22, accent);
-      inside.add(0, .056, 0, rugW-.38, .012, rugD-.38, kind === 'office' ? 0x214466 : 0x60324c);
+      const rugW = Math.min(tower ? 5.4 : 8, w*.58);
+      const rugD = tower ? Math.min(d*.38, 6.2) : d*.52;
+      const rugZ = tower ? Math.min(d*.16, 2.8) : 0;
+      inside.add(0, .035, rugZ, rugW, .013, rugD, ink);
+      inside.add(0, .046, rugZ, rugW-.22, .012, rugD-.22, accent);
+      inside.add(0, .056, rugZ, rugW-.38, .012, rugD-.38, kind === 'office' ? 0x214466 : 0x60324c);
       const rear = -front+.19;
       const scale = Math.min(.46, (h-.3)/9, (span-.6)/19);
       const middle = h*.55;
@@ -188,8 +295,8 @@ export class BuildingInteriors {
           const x = (5-Math.abs(i))*.31;
           for (const sign of [-1,1]) {
             if (sign<0 && !x) continue;
-            inside.add(x*sign,.064,i*.31,.32,.006,.32,brass);
-            if (x>.65) inside.add((x-.62)*sign,.065,i*.31,.31,.006,.31,accent);
+            inside.add(x*sign,.064,rugZ+i*.31,.32,.006,.32,brass);
+            if (x>.65) inside.add((x-.62)*sign,.065,rugZ+i*.31,.31,.006,.31,accent);
           }
         }
         for (let i=-4; i<=4; i++) {
@@ -213,10 +320,15 @@ export class BuildingInteriors {
             }
           }
         }
-        for (const side of [-1,1]) {
-          inside.add(side*3.8,h-.17,0,.66,.34,d*.74,ink);
-          light.add(side*3.8,h-.36,0,.14,.055,d*.73,accent);
-          light.add(0,h-.09,side*3.1,6.9,.06,.13,cream);
+        if (!tower) {
+          for (const side of [-1,1]) {
+            inside.add(side*3.8,h-.17,0,.66,.34,d*.74,ink);
+            light.add(side*3.8,h-.36,0,.14,.055,d*.73,accent);
+            light.add(0,h-.09,side*3.1,6.9,.06,.13,cream);
+          }
+        } else {
+          // Clean central ceiling strip avoiding the stair & elevator voids
+          light.add(0, h-.09, rugZ, 4.2, .06, .16, cream);
         }
       }
       // Block-print seascape. The same palette appears on the rug and reception desk.
@@ -233,9 +345,10 @@ export class BuildingInteriors {
         light.add((i+2)*scale, middle+scale*(-3.5+levels/2), rear+.11, scale, levels*scale,.04, ink);
       }
       for (const side of [-1,1]) {
-        light.add(side*w*.23, h-.075, 0, .17,.07,d*.64, cream);
+        if (!tower) light.add(side*w*.23, h-.075, 0, .17,.07,d*.64, cream);
         if (!tiny) {
-          const px = side*Math.min(8, w*.36), pz = -d*.26;
+          const px = tower ? side * Math.min(w * 0.34, 4.6) : side*Math.min(8, w*.36);
+          const pz = tower ? front - 1.55 : -d*.26;
           inside.add(px,.4,pz, .75,.8,.75, ink);
           inside.add(px,.78,pz,.84,.12,.84, brass);
           for (let j=-1; j<=1; j++) inside.add(px+j*.29,1.23,pz,.26,1.4-Math.abs(j)*.52,.4, j===0 ? 0x277355 : 0x51bd81);
@@ -243,22 +356,27 @@ export class BuildingInteriors {
         }
       }
       if (wide) {
-        const desk = -d*.25;
-        inside.add(0,.58,desk,5,1.1,1.1,0x573842);
-        inside.add(0,1.15,desk,5.2,.12,1.25,cream);
-        light.add(0,.87,desk+.56,4.8,.065,.04,accent);
-        solid(0,.6,desk,5.2,1.2,1.25);
+        const deskW = tower ? 4.4 : 5;
+        const desk = tower ? Math.max(-5.1, Math.min(-4.1, tower.core.elevDoorZ - 1.5)) : -d*.25;
+        inside.add(0,.58,desk,deskW,1.1,1.1,0x573842);
+        inside.add(0,1.15,desk,deskW+0.2,.12,1.25,cream);
+        light.add(0,.87,desk+.56,deskW-0.2,.065,.04,accent);
+        solid(0,.6,desk,deskW+0.2,1.2,1.25);
         for (const side of [-1,1]) {
-          const sx = side*Math.min(9,w*.34), sz = d*.13;
-          inside.add(sx,.33,sz,1.32,.58,3.6,ink);
-          inside.add(sx+side*.53,.82,sz,.32,1.05,3.6,accent);
-          for (let k=-1; k<=1; k++) inside.add(sx,.66,sz+k*1.15,1.15,.23,1.1,accent);
-          solid(sx,.57,sz,1.32,1.14,3.6);
+          const sx = tower ? side*Math.min(9.5, w*.39) : side*Math.min(9,w*.34);
+          const sz = tower ? Math.min(d*.27, front - 2.35) : d*.13;
+          const sofaLen = tower ? 3.0 : 3.6;
+          inside.add(sx,.33,sz,1.32,.58,sofaLen,ink);
+          inside.add(sx+side*.53,.82,sz,.32,1.05,sofaLen,accent);
+          for (let k=-1; k<=1; k++) inside.add(sx,.66,sz+k*(sofaLen*0.32),1.15,.23,sofaLen*0.3,accent);
+          solid(sx,.57,sz,1.32,1.14,sofaLen);
           // Freestanding pixel lamps and a matching screen on the counter.
-          inside.add(sx,1.05,sz+2.28,.12,2.1,.12,brass);
-          light.add(sx,2.04,sz+2.28,.67,.65,.67,cream);
-          inside.add(side*1.6,1.43,desk,.63,.43,.1,ink);
-          light.add(side*1.6,1.43,desk+.06,.54,.35,.03,sea);
+          if (!tower) {
+            inside.add(sx,1.05,sz+2.28,.12,2.1,.12,brass);
+            light.add(sx,2.04,sz+2.28,.67,.65,.67,cream);
+          }
+          inside.add(side*1.4,1.43,desk,.63,.43,.1,ink);
+          light.add(side*1.4,1.43,desk+.06,.54,.35,.03,sea);
         }
       }
     } else {
@@ -267,7 +385,20 @@ export class BuildingInteriors {
     }
     const details = inside.build(this.scene, paint);
     const accents = light.build(this.scene, glow);
-    this.rooms.push({ name, origin, yaw, width: w, depth: d, height: h, kind, details, accents, door });
+    this.rooms.push({
+      name,
+      origin,
+      yaw,
+      width: w,
+      depth: d,
+      height: h,
+      totalHeight,
+      kind,
+      details,
+      accents,
+      door,
+      tower,
+    });
   }
 
   // Raised buildings use a walkable incline with its high edge flush to the porch.
@@ -290,17 +421,259 @@ export class BuildingInteriors {
     this.physics.createStaticBox(mid.x,mid.y,mid.z,1.175,.11,Math.hypot(run,rise)/2,yaw,slope);
   }
 
+  private toBuildingLocal(r: Room, pos: THREE.Vector3): { lx: number; ly: number; lz: number } {
+    const x = pos.x - r.origin.x;
+    const z = pos.z - r.origin.z;
+    const s = Math.sin(r.yaw);
+    const c = Math.cos(r.yaw);
+    return { lx: x * c - z * s, ly: pos.y - r.origin.y, lz: x * s + z * c };
+  }
+
+  private findFloorIndex(tower: TowerMeta, localY: number): number {
+    let idx = 0;
+    for (let i = 0; i < tower.floorYs.length; i++) {
+      if (localY + 0.35 >= tower.floorYs[i]) idx = i;
+    }
+    return idx;
+  }
+
   inside(pos: THREE.Vector3): Room | undefined {
     return this.rooms.find(r => {
-      const x = pos.x-r.origin.x, z = pos.z-r.origin.z, y = pos.y-r.origin.y;
-      if (y<0 || y>r.height || Math.abs(x)>25 || Math.abs(z)>25) return false;
-      if (r.kind === 'rotunda') return x*x + z*z < (r.width/2)**2;
+      const x = pos.x - r.origin.x;
+      const z = pos.z - r.origin.z;
+      const y = pos.y - r.origin.y;
+      if (y < -0.1 || y > r.totalHeight + 0.25 || Math.abs(x) > 25 || Math.abs(z) > 25) return false;
+      if (r.kind === 'rotunda') {
+        const rad = y > r.height ? 13.6 : r.width / 2;
+        return x * x + z * z < rad * rad;
+      }
       const s = Math.sin(r.yaw), c = Math.cos(r.yaw);
-      return Math.abs(x*c-z*s)<r.width/2 && Math.abs(x*s+z*c)<r.depth/2;
+      const lx = x * c - z * s;
+      const lz = x * s + z * c;
+      const hw = r.tower && r.tower.setbackHeight !== undefined && y >= r.tower.setbackHeight - 0.5 && r.tower.setbackWidth
+        ? r.tower.setbackWidth / 2
+        : r.width / 2;
+      const hd = r.tower && r.tower.setbackHeight !== undefined && y >= r.tower.setbackHeight - 0.5 && r.tower.setbackDepth
+        ? r.tower.setbackDepth / 2
+        : r.depth / 2;
+      return Math.abs(lx) < hw && Math.abs(lz) < hd;
     });
   }
 
+  getLocationInfo(pos: THREE.Vector3): LocationInfo | null {
+    const r = this.inside(pos);
+    if (!r) return null;
+    if (!r.tower) {
+      return { buildingName: r.name, floorIndex: 0, floorCount: 1, roomLabel: '一楼大厅' };
+    }
+    const { lx, ly, lz } = this.toBuildingLocal(r, pos);
+    const floorIndex = this.findFloorIndex(r.tower, ly - 0.85);
+    let roomLabel: string | null = floorIndex === 0 ? '一楼大厅' : '走廊';
+    if (this.activeTower && this.activeTower.tower === r.tower) {
+      if (this.activeTower.elevator.playerInside) {
+        roomLabel = '电梯轿厢';
+      } else {
+        const sh = r.tower.core.stairHole;
+        if (lx >= sh.x0 && lx <= sh.x1 && lz >= sh.z0 && lz <= sh.z1) {
+          roomLabel = '楼梯间';
+        } else if (floorIndex >= 1) {
+          const mf = this.activeTower.mounted.get(floorIndex);
+          if (mf) {
+            for (const rm of mf.plan.rooms) {
+              if (lx >= rm.rect.x0 && lx <= rm.rect.x1 && lz >= rm.rect.z0 && lz <= rm.rect.z1) {
+                roomLabel = rm.label;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+    return {
+      buildingName: r.name,
+      floorIndex,
+      floorCount: r.tower.floorYs.length,
+      roomLabel,
+    };
+  }
+
+  private unmountActiveTower(): void {
+    if (!this.activeTower) return;
+    for (const mf of this.activeTower.mounted.values()) {
+      mf.dispose(this.scene, this.physics, this.cameraObstacles);
+    }
+    this.activeTower.mounted.clear();
+    this.activeTower.elevator.dispose();
+    this.activeTower = null;
+    this.elevatorStep = null;
+  }
+
+  private updateTowerStreaming(pos: THREE.Vector3 | null): void {
+    if (!pos || this.isDriving) {
+      if (this.activeTower) this.unmountActiveTower();
+      return;
+    }
+
+    // 1. Choose the single active multi-story tower (building player is inside, or nearest within entrance margin)
+    let chosen: Room | undefined = this.inside(pos);
+    if (chosen && !chosen.tower) chosen = undefined;
+
+    if (!chosen) {
+      let bestDistSq = 22 * 22;
+      if (this.activeTower) {
+        // Hysteresis keeps current active tower mounted until player moves well away
+        const dSq = this.activeTower.room.origin.distanceToSquared(pos);
+        if (dSq < 26 * 26) chosen = this.activeTower.room;
+      }
+      if (!chosen) {
+        for (const r of this.rooms) {
+          if (!r.tower) continue;
+          const dx = pos.x - r.origin.x;
+          const dz = pos.z - r.origin.z;
+          const dSq = dx * dx + dz * dz;
+          const trigger = Math.max(r.width, r.depth) * 0.5 + 8.5;
+          if (dSq < trigger * trigger && dSq < bestDistSq) {
+            bestDistSq = dSq;
+            chosen = r;
+          }
+        }
+      }
+    }
+
+    if (!chosen || !chosen.tower) {
+      if (this.activeTower) this.unmountActiveTower();
+      return;
+    }
+
+    if (!this.activeTower || this.activeTower.tower !== chosen.tower) {
+      this.unmountActiveTower();
+      this.activeTower = {
+        room: chosen,
+        tower: chosen.tower,
+        mounted: new Map(),
+        elevator: new ElevatorSystem(chosen.tower, this.scene, this.physics, this.cameraObstacles),
+      };
+    }
+
+    // 2. Maintain a compact 3-floor sliding window [curFloor-1 .. curFloor+1] (+ elevator target floor when riding!)
+    const { tower, mounted, elevator } = this.activeTower;
+    const localY = pos.y - tower.origin.y - 0.85;
+    const curFloor = this.findFloorIndex(tower, Math.max(0, localY));
+    const maxF = tower.floorYs.length - 1;
+    const wanted = new Set<number>();
+    wanted.add(curFloor);
+    if (curFloor > 0) wanted.add(curFloor - 1);
+    if (curFloor < maxF) wanted.add(curFloor + 1);
+    if (elevator.phase === 'moving' || elevator.phase === 'closing') {
+      wanted.add(elevator.targetFloor);
+      if (elevator.targetFloor > 0) wanted.add(elevator.targetFloor - 1);
+      if (elevator.targetFloor < maxF) wanted.add(elevator.targetFloor + 1);
+    }
+
+    // Unmount floors outside the sliding window first to keep collider & GPU buffer count flat
+    for (const [fIdx, mf] of mounted.entries()) {
+      if (!wanted.has(fIdx)) {
+        mf.dispose(this.scene, this.physics, this.cameraObstacles);
+        mounted.delete(fIdx);
+      }
+    }
+    // Mount needed floors on demand
+    for (const fIdx of wanted) {
+      if (!mounted.has(fIdx)) {
+        mounted.set(fIdx, mountTowerFloor(tower, fIdx, this.scene, this.physics, this.cameraObstacles));
+      }
+    }
+  }
+
+  getElevatorHUDState(): ElevatorHUDState | null {
+    if (!this.activeTower) return null;
+    const st = this.activeTower.elevator.getHUDState();
+    return st.playerInside || st.playerNearOutside ? st : null;
+  }
+
+  interactElevator(): boolean {
+    if (!this.activeTower) return false;
+    const el = this.activeTower.elevator;
+    if (el.playerNearOutside) {
+      return el.callOrSelect(el.playerFloor);
+    }
+    if (el.playerInside) {
+      const top = el.tower.floorYs.length - 1;
+      return el.stepTargetFloor(el.currentFloor >= top ? -1 : 1);
+    }
+    return false;
+  }
+
+  selectElevatorFloor(floorIndex: number): boolean {
+    if (!this.activeTower) return false;
+    if (!this.activeTower.elevator.playerInside && !this.activeTower.elevator.playerNearOutside) return false;
+    return this.activeTower.elevator.callOrSelect(floorIndex);
+  }
+
+  stepElevatorFloor(delta: 1 | -1): boolean {
+    if (!this.activeTower || !this.activeTower.elevator.playerInside) return false;
+    return this.activeTower.elevator.stepTargetFloor(delta);
+  }
+
+  getStreamingStats(): {
+    totalBuildings: number;
+    multiStoryBuildings: number;
+    activeBuilding: string | null;
+    mountedFloors: number[];
+    activeDoors: number;
+  } {
+    let multi = 0;
+    for (const r of this.rooms) if (r.tower) multi++;
+    let activeDoors = 0;
+    const mountedFloors: number[] = [];
+    if (this.activeTower) {
+      for (const [fIdx, mf] of this.activeTower.mounted.entries()) {
+        mountedFloors.push(fIdx);
+        activeDoors += mf.doors.length;
+      }
+      mountedFloors.sort((a, b) => a - b);
+    }
+    return {
+      totalBuildings: this.rooms.length,
+      multiStoryBuildings: multi,
+      activeBuilding: this.activeTower?.tower.name ?? null,
+      mountedFloors,
+      activeDoors,
+    };
+  }
+
+  getTowerInfo(nameOrIndex: string | number): {
+    name: string;
+    origin: THREE.Vector3;
+    yaw: number;
+    floorYs: number[];
+    dimensions: { width: number; depth: number };
+    stairCenter: THREE.Vector3;
+    elevatorCenter: THREE.Vector3;
+    frontDoor: THREE.Vector3;
+  } | null {
+    const r =
+      typeof nameOrIndex === 'number'
+        ? this.rooms[nameOrIndex]
+        : this.rooms.find((x) => x.name === nameOrIndex && x.tower) ?? this.rooms.find((x) => x.name === nameOrIndex);
+    if (!r || !r.tower) return null;
+    const t = r.tower;
+    const tr = frame(t.origin, t.yaw);
+    return {
+      name: t.name,
+      origin: t.origin.clone(),
+      yaw: t.yaw,
+      floorYs: [...t.floorYs],
+      dimensions: getFloorDimensions(t, 1),
+      stairCenter: new THREE.Vector3(t.core.stairMidX, 0, t.core.stairHole.z1 + 0.6).applyMatrix4(tr),
+      elevatorCenter: new THREE.Vector3(t.core.elevCenterX, 0, t.core.elevCenterZ).applyMatrix4(tr),
+      frontDoor: r.door.center.clone(),
+    };
+  }
+
   step(dt: number, pos: THREE.Vector3 | null, dx=0, dz=0, grounded=false): DoorPush | null {
+    this.updateTowerStreaming(pos);
+
     let push: DoorPush | null = null;
     for (const room of this.rooms) {
       const reach = room.door.step(dt, pos, dx, dz, grounded);
@@ -309,13 +682,32 @@ export class BuildingInteriors {
         this.pushSpeed = room.door.speed;
       }
     }
+
+    this.elevatorStep = null;
+    if (this.activeTower) {
+      for (const mf of this.activeTower.mounted.values()) {
+        for (const d of mf.doors) {
+          const reach = d.step(dt, pos, dx, dz, grounded);
+          if (reach) {
+            push = reach;
+            this.pushSpeed = d.speed;
+          }
+        }
+      }
+      const elRes = this.activeTower.elevator.step(dt, pos, this.activeTower.mounted);
+      this.elevatorStep = elRes;
+      if (elRes.arrived) this.elevatorArrived = true;
+    }
+
     this.pushing = !!push;
     return push;
   }
 
   updateVisibility(camera: THREE.Vector3): void {
     for (const r of this.rooms) {
-      const close = camera.distanceToSquared(r.origin) < 45*45;
+      const dx = camera.x - r.origin.x;
+      const dz = camera.z - r.origin.z;
+      const close = dx * dx + dz * dz < 45 * 45;
       r.details.visible = r.accents.visible = close;
     }
   }
